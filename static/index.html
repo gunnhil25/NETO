@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NETO — Network Endpoint &amp; Topology Overview</title>
+  <link rel="stylesheet" href="/static/css/style.css" />
+  <!-- Cytoscape.js & Layout Extensions via CDN (no Node build step) -->
+  <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
+  <script src="https://unpkg.com/dagre@0.8.5/dist/dagre.min.js"></script>
+  <script src="https://unpkg.com/cytoscape-dagre@2.5.0/cytoscape-dagre.js"></script>
+  <script src="https://unpkg.com/layout-base@2.0.1/layout-base.js"></script>
+  <script src="https://unpkg.com/cose-base@2.2.0/cose-base.js"></script>
+  <script src="https://unpkg.com/cytoscape-fcose@2.2.0/cytoscape-fcose.js"></script>
+  <script src="https://unpkg.com/cytoscape-node-html-label@1.2.2/dist/cytoscape-node-html-label.min.js"></script>
+</head>
+<body>
+  <div id="app">
+    <!-- Top Control Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="5" r="2.5"></circle>
+            <circle cx="5" cy="18" r="2.5"></circle>
+            <circle cx="19" cy="18" r="2.5"></circle>
+            <path d="M10.7 7.2L6.3 15.8M13.3 7.2l4.4 8.6M7.5 18h9"></path>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">NETO</span>
+          <span class="brand-sub">Topology Overview</span>
+        </div>
+      </div>
+
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="7"></circle>
+          <path d="m21 21-4.3-4.3"></path>
+        </svg>
+        <input
+          id="search-input"
+          type="text"
+          placeholder="Search IP, MAC, hostname, domain, port, or service..."
+          autocomplete="off"
+        />
+        <button id="search-clear" class="icon-btn hidden" title="Clear search">&times;</button>
+      </div>
+
+      <div class="toolbar-group">
+        <label class="toolbar-label" for="layout-select">Layout</label>
+        <select id="layout-select" class="select-input">
+          <option value="preset" selected>Freeform Canvas</option>
+          <option value="dagre-tb">Auto-Tree (Top-Down)</option>
+          <option value="dagre-lr">Auto-Tree (Left-Right)</option>
+          <option value="fcose">Cluster Force (fCoSE)</option>
+        </select>
+        <button id="btn-snap-grid" class="toggle-btn active" title="Snap nodes to 20px grid">
+          Grid
+        </button>
+      </div>
+
+      <div class="toolbar-group">
+        <button id="btn-toggle-offline" class="toggle-btn active" title="Show/Hide offline devices">
+          Offline
+        </button>
+        <button id="btn-toggle-randmac" class="toggle-btn" title="Hide randomized/ephemeral MAC clients">
+          Hide RandMAC
+        </button>
+        <div class="dropdown-wrap">
+          <button id="btn-link-filter" class="toggle-btn" title="Filter link types">
+            Links &#9662;
+          </button>
+          <div id="link-filter-menu" class="popover hidden">
+            <label class="check-row"><input type="checkbox" data-link-type="trunk" checked /> <span class="swatch swatch-trunk"></span> Trunk</label>
+            <label class="check-row"><input type="checkbox" data-link-type="ethernet" checked /> <span class="swatch swatch-eth"></span> Ethernet</label>
+            <label class="check-row"><input type="checkbox" data-link-type="wifi" checked /> <span class="swatch swatch-wifi"></span> Wi-Fi</label>
+            <label class="check-row"><input type="checkbox" data-link-type="virtual_bridge" checked /> <span class="swatch swatch-vbr"></span> Virtual Bridge</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="toolbar-group actions-right">
+        <button id="btn-ipam" class="btn btn-secondary" title="IPAM Subnet Heatmap & Collision Guard">IPAM</button>
+        <button id="btn-triage" class="btn btn-secondary" title="MAC Randomization & Rogue Device Triage">
+          Triage <span id="triage-badge" class="badge badge-amber hidden">0</span>
+        </button>
+        <button id="btn-firewall" class="btn btn-secondary" title="Inter-VLAN Firewall Matrix">Firewall</button>
+        <button id="btn-snapshots" class="btn btn-secondary" title="Topology Snapshots & Time-Travel Diff">Snapshots</button>
+        <button id="btn-export" class="btn btn-secondary" title="Export Mermaid / Obsidian Markdown">Export</button>
+        <button id="btn-discovery" class="btn btn-primary" title="Run configured discovery collectors">Scan</button>
+        <button id="btn-seed-demo" class="btn btn-secondary" title="Populate 5-VLAN demo homelab">Demo</button>
+        <div class="dropdown-wrap">
+          <button id="btn-events" class="btn btn-secondary">
+            Events <span id="events-badge" class="badge hidden">0</span>
+          </button>
+          <div id="events-popover" class="popover popover-wide hidden">
+            <div class="popover-header">
+              <span>Recent Network Events</span>
+              <button id="btn-ack-all" class="link-btn">Acknowledge all</button>
+            </div>
+            <div id="events-list" class="events-list"></div>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- VLAN Filter Ribbon -->
+    <div id="vlan-bar" class="vlan-bar">
+      <span class="vlan-bar-title">VLANs:</span>
+      <div id="vlan-pills" class="vlan-pills"></div>
+      <div class="stats-summary" id="stats-summary"></div>
+    </div>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <!-- Left Packet Tracer Tool Palette -->
+      <aside class="tool-palette">
+        <button id="btn-add-zone" class="palette-btn" title="Create Packet Tracer Zone Container">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="18" height="18" rx="3" stroke-dasharray="4 2"></rect>
+            <path d="M12 8v8M8 12h8"></path>
+          </svg>
+          <span>Zone</span>
+        </button>
+        <button id="btn-add-note" class="palette-btn" title="Add Freeform Canvas Annotation">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M4 7V4h16v3M9 20h6M12 4v16"></path>
+          </svg>
+          <span>Note</span>
+        </button>
+        <button id="btn-add-node" class="palette-btn" title="Add Manual Device Node">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="4" y="6" width="16" height="12" rx="2"></rect>
+            <path d="M12 10v4M10 12h4"></path>
+          </svg>
+          <span>Node</span>
+        </button>
+        <div class="palette-sep"></div>
+        <button id="btn-fit-view" class="palette-btn" title="Fit Topology to Screen">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path>
+          </svg>
+          <span>Fit</span>
+        </button>
+        <div class="palette-sep"></div>
+        <div id="align-tools" class="align-tools disabled" title="Shift+Drag to select 2+ nodes">
+          <button class="palette-btn" data-align="left" title="Align Left">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M4 3v18M8 7h10v3H8zM8 14h6v3H8z"></path>
+            </svg>
+            <span>Left</span>
+          </button>
+          <button class="palette-btn" data-align="top" title="Align Top">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 4h18M7 8v10h3V8zM14 8v6h3V8z"></path>
+            </svg>
+            <span>Top</span>
+          </button>
+          <button class="palette-btn" data-align="dist-h" title="Distribute Horizontally">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M4 4v16M20 4v16M10 7h4v10h-4z"></path>
+            </svg>
+            <span>Dist H</span>
+          </button>
+          <button class="palette-btn" data-align="dist-v" title="Distribute Vertically">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M4 4h16M4 20h16M7 10h10v4H7z"></path>
+            </svg>
+            <span>Dist V</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Cytoscape Canvas -->
+      <main class="canvas-stage">
+        <div id="overlay-banner" class="overlay-banner hidden">
+          <div id="overlay-banner-text" class="overlay-banner-text"></div>
+          <button id="overlay-banner-exit" class="btn btn-secondary">Exit Overlay</button>
+        </div>
+
+        <div id="cy" class="cy-canvas grid-bg"></div>
+
+        <!-- Edge Latency Sparkline Hover Tooltip -->
+        <div id="edge-tooltip" class="edge-tooltip hidden"></div>
+
+        <div class="canvas-legend">
+          <span><i class="dot dot-online"></i> Online</span>
+          <span><i class="dot dot-degraded"></i> Degraded</span>
+          <span><i class="dot dot-offline"></i> Offline</span>
+          <span class="sep">|</span>
+          <span><i class="line line-trunk"></i> Trunk</span>
+          <span><i class="line line-eth"></i> Ethernet</span>
+          <span><i class="line line-wifi"></i> Wi-Fi</span>
+          <span><i class="line line-vbr"></i> vBridge</span>
+          <span class="sep">|</span>
+          <span class="hint">Shift+Drag: Box Select &bull; Dbl-Click: Quick Edit &bull; Hover Link: 24h Latency</span>
+        </div>
+      </main>
+
+      <!-- Right-Hand Inspector Drawer -->
+      <aside id="inspector-drawer" class="inspector hidden">
+        <div class="inspector-header">
+          <div class="inspector-title-wrap">
+            <div id="insp-icon" class="insp-icon"></div>
+            <div>
+              <div class="insp-name-row">
+                <span id="insp-led" class="dot dot-online"></span>
+                <h2 id="insp-title">Device</h2>
+              </div>
+              <div id="insp-subtitle" class="insp-subtitle">hostname</div>
+            </div>
+          </div>
+          <div class="inspector-header-actions">
+            <button id="insp-blast-btn" class="btn btn-danger" style="padding:3px 7px;font-size:11px;" title="Simulate Blast Radius">&#9889; Blast</button>
+            <button id="insp-pin-btn" class="icon-btn" title="Pin / Lock position">&#128204;</button>
+            <button id="insp-edit-btn" class="icon-btn" title="Quick Edit">&#9998;</button>
+            <button id="insp-close-btn" class="icon-btn" title="Close">&times;</button>
+          </div>
+        </div>
+        <div id="inspector-body" class="inspector-body"></div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Quick-Edit / Create Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="modal-title">Edit Item</h3>
+        <button id="modal-close" class="icon-btn">&times;</button>
+      </div>
+      <form id="modal-form" class="modal-body"></form>
+    </div>
+  </div>
+
+  <!-- Wide Feature Modal (IPAM, Triage, Firewall, Snapshots, Export) -->
+  <div id="feature-modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="feature-modal-title">Tool</h3>
+        <button id="feature-modal-close" class="icon-btn">&times;</button>
+      </div>
+      <div id="feature-modal-body" class="feature-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Toast Notifications -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
