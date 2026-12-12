@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.collector_settings import build_draft_settings, load_effective_settings
 from app.collectors.base import (
     DiscoveredLink,
     DiscoveredNode,
@@ -27,7 +28,7 @@ from app.collectors.service_prober import AsyncServiceProber
 from app.collectors.snmp_switch import SnmpSwitchCollector
 from app.collectors.subnet_scanner import SubnetScannerCollector
 from app.collectors.unifi import UniFiCollector
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.database import AsyncSessionLocal
 from app.models import (
     Container,
@@ -47,8 +48,7 @@ _scheduler: Optional[AsyncIOScheduler] = None
 _last_run_summary: dict[str, Any] = {"status": "idle", "last_run_at": None}
 
 
-def get_discovery_status() -> dict[str, Any]:
-    settings = get_settings()
+def _status_from_settings(settings: Settings) -> dict[str, Any]:
     return {
         "scheduler_enabled": settings.discovery_enabled,
         "interval_minutes": settings.discovery_interval_minutes,
@@ -62,10 +62,20 @@ def get_discovery_status() -> dict[str, Any]:
             "subnet_scanner": SubnetScannerCollector(settings).is_enabled(),
             "service_prober": AsyncServiceProber(settings).is_enabled(),
             "latency_prober": LatencyProber(settings).is_enabled(),
+            "alerts": bool(settings.webhook_url),
         },
         "subnet_scan_cidrs": settings.subnet_scan_cidr_list,
         **_last_run_summary,
     }
+
+
+def get_discovery_status() -> dict[str, Any]:
+    return _status_from_settings(get_settings())
+
+
+async def get_discovery_status_async(db: AsyncSession) -> dict[str, Any]:
+    settings = await load_effective_settings(db)
+    return _status_from_settings(settings)
 
 
 async def _scheduled_job() -> None:
@@ -115,7 +125,7 @@ async def run_discovery_cycle(
     db: AsyncSession, subnet_cidrs: list[str] | None = None
 ) -> dict[str, Any]:
     global _last_run_summary
-    settings = get_settings()
+    settings = await load_effective_settings(db)
     now = datetime.now(timezone.utc)
 
     collectors = [
@@ -178,6 +188,90 @@ async def run_discovery_cycle(
     }
     _last_run_summary = summary
     return summary
+
+
+async def test_collector_connection(
+    db: AsyncSession,
+    collector_name: str,
+    enabled: Optional[bool] = None,
+    draft_config: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    effective = await load_effective_settings(db)
+    test_settings = build_draft_settings(effective, collector_name, True, draft_config)
+
+    if collector_name == "alerts":
+        url = test_settings.webhook_url
+        if not url:
+            return {
+                "ok": False,
+                "summary": "Enter a Webhook URL to test drift alerts.",
+                "nodes_found": 0,
+                "links_found": 0,
+                "warnings": ["Webhook URL is empty"],
+            }
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.post(
+                    url, json={"content": "NETO Webhook Test: connection OK"}
+                )
+                resp.raise_for_status()
+            return {
+                "ok": True,
+                "summary": f"Webhook test succeeded (HTTP {resp.status_code}).",
+                "nodes_found": 0,
+                "links_found": 0,
+                "warnings": [],
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "summary": f"Webhook test failed: {exc}",
+                "nodes_found": 0,
+                "links_found": 0,
+                "warnings": [str(exc)],
+            }
+
+    collector_map = {
+        "opnsense": OPNsenseCollector(test_settings),
+        "proxmox": ProxmoxCollector(test_settings),
+        "snmp_switch": SnmpSwitchCollector(test_settings),
+        "unifi": UniFiCollector(test_settings),
+        "reverse_proxy": ReverseProxyCollector(test_settings),
+        "docker_host": DockerHostCollector(test_settings),
+        "subnet_scanner": SubnetScannerCollector(test_settings),
+    }
+    col = collector_map.get(collector_name)
+    if col is None:
+        raise ValueError(f"Unknown collector: {collector_name}")
+    if not col.is_enabled():
+        return {
+            "ok": False,
+            "summary": "Missing required connection fields for this collector.",
+            "nodes_found": 0,
+            "links_found": 0,
+            "warnings": ["Required URL/host/credentials/CIDRs are not filled in."],
+        }
+
+    res = await col.collect()
+    ok = len(res.warnings) == 0
+    total_items = (
+        len(res.nodes) + len(res.links) + len(res.proxy_routes) + len(res.containers)
+    )
+    summary = (
+        f"Connected cleanly! Discovered {len(res.nodes)} node(s), {len(res.links)} link(s), "
+        f"{len(res.proxy_routes)} route(s), {len(res.containers)} container(s)."
+        if ok
+        else f"Connection returned {len(res.warnings)} warning(s): {res.warnings[0]}"
+    )
+    if ok and total_items == 0:
+        summary = "Connected cleanly (0 items returned from upstream)."
+    return {
+        "ok": ok,
+        "summary": summary,
+        "nodes_found": len(res.nodes),
+        "links_found": len(res.links),
+        "warnings": res.warnings,
+    }
 
 
 async def reconcile_result(

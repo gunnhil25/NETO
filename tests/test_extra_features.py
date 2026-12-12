@@ -281,3 +281,72 @@ async def test_subnet_scanner_collector_and_api_run(
     status = (await client.get("/api/discovery/status")).json()
     assert "subnet_scanner" in status["collectors"]
     assert status["nodes_upserted"] == 3
+
+
+@pytest.mark.asyncio
+async def test_collector_config_db_persistence_and_test_endpoint(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Save OPNsense config via WebGUI API
+    put_res = await client.put(
+        "/api/collectors/config/opnsense",
+        json={
+            "enabled": True,
+            "config": {
+                "opnsense_url": "https://10.10.10.1",
+                "opnsense_api_key": "my-api-key",
+                "opnsense_api_secret": "super-secret-value",
+                "opnsense_verify_ssl": False,
+            },
+        },
+    )
+    assert put_res.status_code == 200
+    configs = put_res.json()["configs"]
+    assert configs["opnsense"]["enabled"] is True
+    assert configs["opnsense"]["source"] == "db"
+    # Secret must be masked on read
+    assert configs["opnsense"]["config"]["opnsense_api_secret"] == "********"
+    assert configs["opnsense"]["has_secrets"]["opnsense_api_secret"] is True
+
+    # Updating without re-entering secret preserves the stored secret
+    put_res2 = await client.put(
+        "/api/collectors/config/opnsense",
+        json={
+            "enabled": True,
+            "config": {
+                "opnsense_url": "https://10.10.10.254",
+                "opnsense_api_key": "my-api-key",
+                "opnsense_api_secret": "********",
+            },
+        },
+    )
+    assert put_res2.status_code == 200
+    assert put_res2.json()["configs"]["opnsense"]["has_secrets"]["opnsense_api_secret"] is True
+
+    status = (await client.get("/api/discovery/status")).json()
+    assert status["collectors"]["opnsense"] is True
+
+    # Test connection endpoint for subnet_scanner with mocked probes
+    from app.collectors.subnet_scanner import SubnetScannerCollector
+
+    async def fake_tcp(self, ip: str, port: int, timeout: float = 0.35) -> bool:
+        return ip == "10.32.0.1" and port == 443
+
+    async def fake_ping(self, ip: str) -> bool:
+        return False
+
+    async def fake_rdns(self, ip: str):
+        return "gw.lan" if ip == "10.32.0.1" else None
+
+    monkeypatch.setattr(SubnetScannerCollector, "_tcp_check", fake_tcp)
+    monkeypatch.setattr(SubnetScannerCollector, "_ping_check", fake_ping)
+    monkeypatch.setattr(SubnetScannerCollector, "_reverse_dns", fake_rdns)
+
+    test_res = await client.post(
+        "/api/collectors/test/subnet_scanner",
+        json={"enabled": True, "config": {"subnet_scan_cidrs": "10.32.0.0/29"}},
+    )
+    assert test_res.status_code == 200
+    t_body = test_res.json()
+    assert t_body["ok"] is True
+    assert t_body["nodes_found"] == 1

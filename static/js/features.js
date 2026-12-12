@@ -434,92 +434,300 @@ export class FeatureModals {
     render();
   }
 
-  // 6. Collectors Status, Warnings & Quick Subnet Scan
+  // 6. Collector Setup Wizard, Step-by-Step Guides & Quick Scan
   async openCollectors() {
-    this.titleEl.textContent = "Discovery Collectors, Warnings & Quick Subnet Scan";
+    this.titleEl.textContent = "Collector Setup Wizard & Step-by-Step Guide";
     this.backdrop.classList.remove("hidden");
 
-    const render = async () => {
-      const status = await api.getDiscoveryStatus();
-      const cols = status.collectors || {};
-      const anyMain =
-        cols.opnsense ||
-        cols.proxmox ||
-        cols.snmp_switch ||
-        cols.unifi ||
-        cols.subnet_scanner;
+    const CATALOG = [
+      {
+        key: "subnet_scanner",
+        title: "Subnet Scanner",
+        desc: "Zero-config TCP/ICMP host & rDNS scanner for any IPv4 subnet.",
+        steps: [
+          "Enter one or more comma-separated IPv4 CIDR subnets (e.g. <code>10.32.0.0/24</code> or <code>10.10.10.0/24, 10.10.20.0/24</code>).",
+          "Ensure your LXC/firewall allows TCP/ICMP probes from NETO to those subnets.",
+          "Enable below and click <strong>Save &amp; Scan Now</strong> to discover active devices immediately.",
+        ],
+        fields: [
+          { name: "subnet_scan_cidrs", label: "Subnets (comma-separated CIDRs)", type: "text", placeholder: "10.32.0.0/24, 10.10.20.0/24" },
+        ],
+      },
+      {
+        key: "opnsense",
+        title: "OPNsense",
+        desc: "Polls ARP table, DHCPv4 leases, and Unbound DNS overrides for MACs, OUIs & VLANs.",
+        steps: [
+          "In OPNsense Web UI, open <strong>System &rarr; Access &rarr; Groups</strong> and create a read-only group (e.g. <code>neto-ro</code>) with privileges: <code>Diagnostics: ARP Table</code>, <code>Services: DHCPv4: Leases</code>, and <code>Services: Unbound DNS</code>.",
+          "Open <strong>System &rarr; Access &rarr; Users</strong>, create user <code>neto</code>, add it to <code>neto-ro</code>, and click <strong>Create and download API key</strong>.",
+          "Paste your OPNsense URL, API Key, and API Secret below, then click <strong>Test Connection</strong>.",
+        ],
+        fields: [
+          { name: "opnsense_url", label: "OPNsense URL", type: "text", placeholder: "https://10.10.10.1" },
+          { name: "opnsense_api_key", label: "API Key", type: "text", placeholder: "OPNsense API key" },
+          { name: "opnsense_api_secret", label: "API Secret", type: "password", placeholder: "OPNsense API secret" },
+          { name: "opnsense_verify_ssl", label: "Verify TLS Certificate", type: "checkbox" },
+        ],
+      },
+      {
+        key: "proxmox",
+        title: "Proxmox VE",
+        desc: "Maps physical Proxmox hypervisors and attaches child QEMU VMs & LXC containers.",
+        steps: [
+          "In Proxmox UI, go to <strong>Datacenter &rarr; Permissions &rarr; API Tokens</strong> and click <strong>Add</strong>.",
+          "Select user <code>root@pam</code>, enter Token ID <code>neto-auditor</code>, and (if Privilege Separation is checked) grant <code>PVEAuditor</code> on path <code>/</code> under <strong>Permissions</strong>.",
+          "Enter your Proxmox URL (<code>https://ip:8006</code>), full Token ID (<code>root@pam!neto-auditor</code>), and Token Secret UUID below.",
+        ],
+        fields: [
+          { name: "proxmox_url", label: "Proxmox URL", type: "text", placeholder: "https://10.10.20.10:8006" },
+          { name: "proxmox_token_id", label: "Token ID", type: "text", placeholder: "root@pam!neto-auditor" },
+          { name: "proxmox_token_secret", label: "Token Secret", type: "password", placeholder: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" },
+          { name: "proxmox_verify_ssl", label: "Verify TLS Certificate", type: "checkbox" },
+        ],
+      },
+      {
+        key: "snmp_switch",
+        title: "Managed Switch (SNMP)",
+        desc: "Walks IF-MIB, BRIDGE-MIB & Q-BRIDGE-MIB to map physical switch ports to MACs.",
+        steps: [
+          "On your managed switch (Cisco / UniFi / Omada / MikroTik), enable <strong>SNMP v2c</strong> with a read-only community string.",
+          "Permit <code>UDP/161</code> traffic from NETO's IP to your switch management IP.",
+          "Enter the switch IP and community string below, then click <strong>Test Connection</strong>.",
+        ],
+        fields: [
+          { name: "snmp_host", label: "Switch IP / Hostname", type: "text", placeholder: "10.10.10.2" },
+          { name: "snmp_port", label: "SNMP Port", type: "number", placeholder: "161" },
+          { name: "snmp_community", label: "Community String", type: "password", placeholder: "public" },
+          { name: "snmp_version", label: "SNMP Version", type: "text", placeholder: "2c" },
+        ],
+      },
+      {
+        key: "unifi",
+        title: "UniFi Controller",
+        desc: "Polls APs and wireless station RSSI/SSID associations (stat/device & stat/sta).",
+        steps: [
+          "In UniFi Network, go to <strong>Settings &rarr; Admins &amp; Users</strong> and create a <strong>Local-Only Read-Only</strong> admin (no cloud MFA).",
+          "Use <code>https://&lt;ip&gt;:8443</code> for self-hosted controllers (or port <code>443</code> for UniFi OS consoles).",
+          "Enter URL, username, password, and site name (<code>default</code>) below.",
+        ],
+        fields: [
+          { name: "unifi_url", label: "Controller URL", type: "text", placeholder: "https://10.10.10.3:8443" },
+          { name: "unifi_username", label: "Local Read-Only Username", type: "text", placeholder: "neto-ro" },
+          { name: "unifi_password", label: "Password", type: "password", placeholder: "Password" },
+          { name: "unifi_site", label: "Site Name", type: "text", placeholder: "default" },
+          { name: "unifi_verify_ssl", label: "Verify TLS Certificate", type: "checkbox" },
+        ],
+      },
+      {
+        key: "reverse_proxy",
+        title: "Reverse Proxy & Tunnels",
+        desc: "Overlays friendly domains (Traefik, Nginx, Cloudflare Tunnel) onto service cards.",
+        steps: [
+          "For <strong>Traefik</strong>, enable its read-only HTTP API and enter <code>http://&lt;traefik-ip&gt;:8080</code>.",
+          "For <strong>Nginx</strong> or <strong>Cloudflare Tunnel</strong>, bind-mount the config path into <code>neto-app</code> and enter the container path.",
+        ],
+        fields: [
+          { name: "traefik_api_url", label: "Traefik API URL (optional)", type: "text", placeholder: "http://10.10.20.20:8080" },
+          { name: "nginx_config_dir", label: "Nginx Config Dir (optional)", type: "text", placeholder: "/etc/nginx/conf.d" },
+          { name: "cloudflare_tunnel_config", label: "Cloudflared config.yml Path (optional)", type: "text", placeholder: "/etc/cloudflared/config.yml" },
+        ],
+      },
+      {
+        key: "docker_host",
+        title: "Docker / Podman Hosts",
+        desc: "Lists running containers and published ports inside VM/server inspector drawers.",
+        steps: [
+          "Deploy a read-only Docker socket proxy (e.g. <code>tecnativa/docker-socket-proxy</code> with <code>CONTAINERS=1</code>) on your Docker host.",
+          "Provide a JSON array mapping each host's NETO hostname to its API URL.",
+        ],
+        fields: [
+          { name: "docker_hosts_json", label: "Docker Hosts JSON Array", type: "textarea", placeholder: '[{"node_hostname":"docker-host-vm","api_url":"http://10.10.20.21:2375"}]' },
+        ],
+      },
+      {
+        key: "alerts",
+        title: "Drift Webhook Alerts",
+        desc: "Pushes Discord, Slack, or ntfy notifications on MAC/IP conflicts, VLAN hops & rogue MACs.",
+        steps: [
+          "Create an incoming webhook URL in Discord, Slack, or your self-hosted ntfy server.",
+          "Paste the URL below, enable alerts, and click <strong>Test Connection</strong> to send a test message.",
+        ],
+        fields: [
+          { name: "webhook_url", label: "Webhook URL", type: "password", placeholder: "https://discord.com/api/webhooks/..." },
+        ],
+      },
+    ];
 
-      const badgesHtml = Object.entries(cols)
-        .map(
-          ([name, enabled]) =>
-            `<div class="event-row" style="margin-bottom:0;">
-              <strong>${esc(name)}</strong>
-              <span class="tls-badge ${enabled ? "ok" : "warn"}">${
-              enabled ? "ENABLED" : "DISABLED"
-            }</span>
-            </div>`
-        )
+    let activeKey = "subnet_scanner";
+    let testFeedback = null;
+
+    const render = async () => {
+      const [status, configs] = await Promise.all([
+        api.getDiscoveryStatus(),
+        api.getCollectorConfigs(),
+      ]);
+
+      const navHtml = CATALOG.map((item) => {
+        const isOn = configs[item.key]?.enabled;
+        return `<button type="button" class="wizard-nav-item ${
+          item.key === activeKey ? "active" : ""
+        }" data-wiz-tab="${item.key}">
+          <span>${esc(item.title)}</span>
+          <span class="tls-badge ${isOn ? "ok" : "warn"}">${isOn ? "ON" : "OFF"}</span>
+        </button>`;
+      }).join("");
+
+      const spec = CATALOG.find((c) => c.key === activeKey) || CATALOG[0];
+      const entry = configs[spec.key] || { enabled: false, source: "env", config: {} };
+
+      const stepsHtml = spec.steps.map((s) => `<li>${s}</li>`).join("");
+      const fieldsHtml = spec.fields
+        .map((f) => {
+          const val = entry.config[f.name];
+          if (f.type === "checkbox") {
+            return `<label class="check-row"><input type="checkbox" name="${f.name}" ${
+              val ? "checked" : ""
+            } /> ${esc(f.label)}</label>`;
+          }
+          if (f.type === "textarea") {
+            return `<div class="form-field">
+              <label>${esc(f.label)}</label>
+              <textarea class="form-textarea mono" rows="3" name="${f.name}" placeholder="${esc(
+                f.placeholder || ""
+              )}">${esc(val ?? "")}</textarea>
+            </div>`;
+          }
+          return `<div class="form-field">
+            <label>${esc(f.label)}</label>
+            <input class="form-input ${f.type !== "password" ? "mono" : ""}" type="${
+              f.type
+            }" name="${f.name}" value="${esc(val ?? "")}" placeholder="${esc(
+              f.placeholder || ""
+            )}" autocomplete="off" />
+          </div>`;
+        })
         .join("");
 
       const warningsList = status.warnings || [];
-      const warningsHtml = warningsList.length
-        ? `<div class="event-row" style="border:1px solid #ef4444;background:rgba(239,68,68,0.14);flex-direction:column;gap:4px;">
-            <strong>Last Scan Warnings:</strong>
-            ${warningsList.map((w) => `<div class="mono svc-meta">${esc(w)}</div>`).join("")}
-          </div>`
-        : !anyMain
-        ? `<div class="event-row" style="border:1px solid #f59e0b;background:rgba(245,158,11,0.12);flex-direction:column;gap:4px;">
-            <strong>No discovery collectors are enabled in <code>.env</code>.</strong>
-            <div class="svc-meta">Enable OPNsense / Proxmox / SNMP / UniFi / <code>SUBNET_SCAN_ENABLED=true</code> in <code>.env</code> (and recreate <code>neto-app</code>), or run a Quick Subnet Scan below.</div>
-          </div>`
+      const warningsBar = warningsList.length
+        ? `<div class="test-result-box err"><strong>Last Scan Warning:</strong> ${esc(
+            warningsList.join(" | ")
+          )}</div>`
+        : "";
+
+      const testBox = testFeedback
+        ? `<div class="test-result-box ${testFeedback.ok ? "ok" : "err"}">${esc(
+            testFeedback.summary
+          )}</div>`
         : "";
 
       const lastSummary = status.last_run_at
-        ? `Last run: ${new Date(status.last_run_at).toLocaleString()} • Sources: ${
+        ? `Last scan: ${new Date(status.last_run_at).toLocaleString()} • Sources: ${
             (status.sources_run || []).join(", ") || "none"
-          } • Nodes: ${status.nodes_upserted ?? 0} • Services: ${status.services_upserted ?? 0}`
-        : "No scan executed yet since container start.";
-
-      const defaultCidrs = (status.subnet_scan_cidrs || []).join(", ") || "10.32.0.0/24";
+          } • Nodes: ${status.nodes_upserted ?? 0}`
+        : "No scan run yet since container start.";
 
       this.bodyEl.innerHTML = `
-        ${warningsHtml}
-        <form id="quick-subnet-form" style="display:flex;gap:8px;align-items:center;">
-          <input class="form-input mono" style="flex:1;" name="cidrs" required value="${esc(
-            defaultCidrs
-          )}" placeholder="10.32.0.0/24, 10.10.20.0/24" />
-          <button type="submit" id="btn-quick-subnet" class="btn btn-primary">Scan Subnet Now</button>
-        </form>
         <div class="svc-meta mono">${esc(lastSummary)}</div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          ${badgesHtml}
+        ${warningsBar}
+        <div class="wizard-layout">
+          <div class="wizard-nav">${navHtml}</div>
+          <div class="wizard-content">
+            <div class="guide-box">
+              <h4>${esc(spec.title)} — Step-by-Step Setup</h4>
+              <div class="svc-meta" style="margin-bottom:6px;">${esc(spec.desc)}</div>
+              <ol class="guide-steps">${stepsHtml}</ol>
+            </div>
+            <form id="wizard-form" style="display:flex;flex-direction:column;gap:9px;">
+              <label class="check-row" style="font-weight:600;">
+                <input type="checkbox" name="__enabled" ${entry.enabled ? "checked" : ""} />
+                Enable ${esc(spec.title)} Collector
+                <span class="svc-meta" style="margin-left:auto;">Source: ${esc(
+                  entry.source.toUpperCase()
+                )}</span>
+              </label>
+              ${fieldsHtml}
+              ${testBox}
+              <div class="modal-footer">
+                <button type="button" id="wiz-test-btn" class="btn btn-secondary">Test Connection</button>
+                <div style="display:flex;gap:8px;">
+                  <button type="submit" id="wiz-save-btn" class="btn btn-secondary">Save</button>
+                  <button type="button" id="wiz-save-scan-btn" class="btn btn-primary">Save &amp; Scan Now</button>
+                </div>
+              </div>
+            </form>
+          </div>
         </div>
       `;
 
-      this.bodyEl.querySelector("#quick-subnet-form").onsubmit = async (e) => {
+      const readFormPayload = () => {
+        const form = this.bodyEl.querySelector("#wizard-form");
+        const enabled = form.querySelector('[name="__enabled"]').checked;
+        const cfg = {};
+        for (const f of spec.fields) {
+          const el = form.querySelector(`[name="${f.name}"]`);
+          if (!el) continue;
+          if (f.type === "checkbox") cfg[f.name] = el.checked;
+          else if (f.type === "number") cfg[f.name] = Number(el.value || 161);
+          else cfg[f.name] = el.value.trim();
+        }
+        return { enabled, config: cfg };
+      };
+
+      this.bodyEl.querySelectorAll("[data-wiz-tab]").forEach((btn) => {
+        btn.onclick = () => {
+          activeKey = btn.dataset.wizTab;
+          testFeedback = null;
+          render();
+        };
+      });
+
+      this.bodyEl.querySelector("#wiz-test-btn").onclick = async () => {
+        const btn = this.bodyEl.querySelector("#wiz-test-btn");
+        btn.disabled = true;
+        btn.textContent = "Testing...";
+        try {
+          testFeedback = await api.testCollector(spec.key, readFormPayload());
+        } catch (err) {
+          testFeedback = { ok: false, summary: err.message };
+        }
+        await render();
+      };
+
+      this.bodyEl.querySelector("#wizard-form").onsubmit = async (e) => {
         e.preventDefault();
-        const btn = this.bodyEl.querySelector("#btn-quick-subnet");
-        const raw = new FormData(e.target).get("cidrs");
-        const cidrs = String(raw)
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
+        await api.saveCollectorConfig(spec.key, readFormPayload());
+        this.cb.onToast(`Saved ${spec.title} configuration`);
+        testFeedback = { ok: true, summary: `Saved ${spec.title} configuration to database.` };
+        await render();
+      };
+
+      this.bodyEl.querySelector("#wiz-save-scan-btn").onclick = async () => {
+        const btn = this.bodyEl.querySelector("#wiz-save-scan-btn");
         btn.disabled = true;
         btn.textContent = "Scanning...";
         try {
-          const res = await api.runDiscovery(cidrs);
+          const payload = readFormPayload();
+          await api.saveCollectorConfig(spec.key, { ...payload, enabled: true });
+          const scanRes = await api.runDiscovery();
           this.cb.onToast(
-            `Subnet scan found ${res.nodes_upserted || 0} host(s), ${res.services_upserted || 0} service(s)`
+            `Scan complete: ${scanRes.nodes_upserted || 0} nodes, ${scanRes.services_upserted || 0} services`
           );
           await this.cb.onRefresh();
+          testFeedback = {
+            ok: !(scanRes.warnings || []).length,
+            summary: (scanRes.warnings || []).length
+              ? `Warnings: ${scanRes.warnings.join(" | ")}`
+              : `Saved & scanned cleanly (${scanRes.nodes_upserted || 0} nodes synced).`,
+          };
           await render();
         } catch (err) {
-          this.cb.onToast(`Scan error: ${err.message}`);
-          btn.disabled = false;
-          btn.textContent = "Scan Subnet Now";
+          testFeedback = { ok: false, summary: err.message };
+          await render();
         }
       };
     };
+
     await render();
   }
 }

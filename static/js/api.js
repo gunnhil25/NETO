@@ -57,6 +57,20 @@ export const api = {
 
   getDiscoveryStatus: () => request("/api/discovery/status"),
 
+  getCollectorConfigs: () => request("/api/collectors/config"),
+
+  saveCollectorConfig: (name, payload) =>
+    request(`/api/collectors/config/${name}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  testCollector: (name, payload) =>
+    request(`/api/collectors/test/${name}`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    }),
+
   runDiscovery: (subnetCidrs = null) =>
     request("/api/discovery/run", {
       method: "POST",
