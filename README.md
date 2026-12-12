@@ -48,3 +48,82 @@ Run tests:
 ```bash
 pytest -v
 ```
+
+---
+
+## Deployment Guides
+
+NETO's collectors use standard Layer-3 HTTP/HTTPS, SNMP (`UDP/161`), and TCP socket checks (no raw packet capture or `CAP_NET_RAW` required), so it runs cleanly inside an **unprivileged Proxmox LXC** or directly on **Windows 11**.
+
+### Proxmox LXC Deployment
+
+#### Option A — Docker Compose inside an LXC (Recommended)
+1. Create an **unprivileged** Ubuntu 24.04 or Debian 12 LXC in Proxmox with **Nesting** enabled (`Options → Features → nesting=1`).
+2. Install Docker & Docker Compose in the LXC, then clone and start NETO:
+   ```bash
+   git clone https://github.com/gunnhil25/NETO.git
+   cd NETO
+   cp .env.example .env
+   # Edit .env: set POSTGRES_PASSWORD and your OPNsense / Proxmox / SNMP / UniFi credentials
+   docker compose up -d --build
+   docker compose exec neto-app python -m app.cli --seed-demo   # optional demo data
+   ```
+3. Open `http://<lxc-ip>:8000`.
+
+#### Option B — Native Python + PostgreSQL (Lightest Footprint, No Docker)
+1. Install packages in the LXC:
+   ```bash
+   sudo apt update && sudo apt install -y git python3 python3-venv postgresql
+   ```
+2. Create a PostgreSQL user & database (`neto`), clone the repo, and install dependencies:
+   ```bash
+   git clone https://github.com/gunnhil25/NETO.git
+   cd NETO
+   python3 -m venv .venv
+   .venv/bin/pip install -r requirements.txt
+   cp .env.example .env
+   # Set DATABASE_URL=postgresql+asyncpg://neto:<password>@localhost:5432/neto in .env
+   .venv/bin/alembic upgrade head
+   ```
+3. Run via `systemd` (`/etc/systemd/system/neto.service`):
+   ```ini
+   [Unit]
+   Description=NETO Topology Service
+   After=network.target postgresql.service
+
+   [Service]
+   WorkingDirectory=/opt/NETO
+   EnvironmentFile=/opt/NETO/.env
+   ExecStart=/opt/NETO/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+   Restart=always
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+> [!TIP]
+> **OPNsense / VLAN Firewall Tip:** Place the LXC on your Servers/Lab VLAN (e.g. VLAN 20) and allow read-only egress from the NETO LXC to OPNsense (`443`), Proxmox (`8006`), UniFi (`8443`), Managed Switch SNMP (`udp/161`), and target VLANs you want the async service/latency prober to check.
+
+---
+
+### Windows 11 Deployment
+
+#### Option A — Full Stack with PostgreSQL (Docker Desktop)
+```powershell
+git clone https://github.com/gunnhil25/NETO.git
+cd NETO
+copy .env.example .env
+docker compose up -d --build
+docker compose exec neto-app python -m app.cli --seed-demo
+```
+
+#### Option B — Instant Local Run with SQLite (No Docker Needed)
+When `.env` does not override `DATABASE_URL`, NETO defaults to a local `neto.db` SQLite file:
+```powershell
+cd NETO
+python -m venv .venv
+.\.venv\Scripts\pip.exe install -r requirements.txt
+.\.venv\Scripts\python.exe -m app.cli --seed-demo
+.\.venv\Scripts\uvicorn.exe app.main:app --host 0.0.0.0 --port 8000 --reload
+```
+Open `http://localhost:8000` in your browser.
