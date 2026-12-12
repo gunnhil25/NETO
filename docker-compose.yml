@@ -1,0 +1,36 @@
+services:
+  neto-db:
+    image: postgres:16-alpine
+    container_name: neto-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-neto}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-neto_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-neto}
+    volumes:
+      - neto_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-neto} -d ${POSTGRES_DB:-neto}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "5432:5432"
+
+  neto-app:
+    build: .
+    container_name: neto-app
+    restart: unless-stopped
+    depends_on:
+      neto-db:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://neto:neto_change_me@neto-db:5432/neto}
+    ports:
+      - "${APP_PORT:-8000}:8000"
+
+volumes:
+  neto_pgdata:
