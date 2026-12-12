@@ -67,6 +67,10 @@ class Settings(BaseSettings):
     docker_hosts_json: str = "[]"
     latency_probe_enabled: bool = True
 
+    # Built-in Subnet Scanner (optional fallback when no upstream controller is configured)
+    subnet_scan_enabled: bool = False
+    subnet_scan_cidrs: str = ""
+
     @property
     def prober_port_list(self) -> List[int]:
         ports: List[int] = []
@@ -75,6 +79,10 @@ class Settings(BaseSettings):
             if raw.isdigit():
                 ports.append(int(raw))
         return ports
+
+    @property
+    def subnet_scan_cidr_list(self) -> List[str]:
+        return [c.strip() for c in self.subnet_scan_cidrs.split(",") if c.strip()]
 
 
 @lru_cache

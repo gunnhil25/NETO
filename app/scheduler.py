@@ -25,6 +25,7 @@ from app.collectors.proxmox import ProxmoxCollector
 from app.collectors.reverse_proxy import ReverseProxyCollector
 from app.collectors.service_prober import AsyncServiceProber
 from app.collectors.snmp_switch import SnmpSwitchCollector
+from app.collectors.subnet_scanner import SubnetScannerCollector
 from app.collectors.unifi import UniFiCollector
 from app.config import get_settings
 from app.database import AsyncSessionLocal
@@ -58,9 +59,11 @@ def get_discovery_status() -> dict[str, Any]:
             "unifi": UniFiCollector(settings).is_enabled(),
             "reverse_proxy": ReverseProxyCollector(settings).is_enabled(),
             "docker_host": DockerHostCollector(settings).is_enabled(),
+            "subnet_scanner": SubnetScannerCollector(settings).is_enabled(),
             "service_prober": AsyncServiceProber(settings).is_enabled(),
             "latency_prober": LatencyProber(settings).is_enabled(),
         },
+        "subnet_scan_cidrs": settings.subnet_scan_cidr_list,
         **_last_run_summary,
     }
 
@@ -108,7 +111,9 @@ async def _send_webhook(webhook_url: str, events: list[Event]) -> None:
         logger.debug("Webhook dispatch failed: %s", exc)
 
 
-async def run_discovery_cycle(db: AsyncSession) -> dict[str, Any]:
+async def run_discovery_cycle(
+    db: AsyncSession, subnet_cidrs: list[str] | None = None
+) -> dict[str, Any]:
     global _last_run_summary
     settings = get_settings()
     now = datetime.now(timezone.utc)
@@ -120,6 +125,7 @@ async def run_discovery_cycle(db: AsyncSession) -> dict[str, Any]:
         UniFiCollector(settings),
         ReverseProxyCollector(settings),
         DockerHostCollector(settings),
+        SubnetScannerCollector(settings, cidrs_override=subnet_cidrs),
     ]
     results: list[DiscoveryResult] = []
     for col in collectors:
@@ -179,6 +185,18 @@ async def reconcile_result(
 ) -> tuple[int, int, list[Event]]:
     vlans_res = await db.execute(select(Vlan))
     vlan_by_tag = {v.vlan_tag: v for v in vlans_res.scalars().all()}
+    for dvlan in res.vlans:
+        if dvlan.vlan_tag not in vlan_by_tag:
+            v_obj = Vlan(
+                vlan_tag=dvlan.vlan_tag,
+                name=dvlan.name,
+                cidr=dvlan.cidr,
+                gateway_ip=dvlan.gateway_ip,
+                color_hex=dvlan.color_hex,
+            )
+            db.add(v_obj)
+            await db.flush()
+            vlan_by_tag[v_obj.vlan_tag] = v_obj
 
     ifaces_res = await db.execute(
         select(Interface).options(selectinload(Interface.ip_addresses))
@@ -333,12 +351,17 @@ async def _upsert_node(
     )
 
     if node is None:
+        idx = len(node_by_id)
+        canvas_x = 180.0 + (idx % 5) * 240.0
+        canvas_y = 140.0 + (idx // 5) * 140.0
         trust = "ephemeral" if any_randomized else "unknown"
         node = Node(
             hostname=dnode.hostname,
             node_type=dnode.node_type,
             vendor_oui=dnode.vendor_oui,
             os_guess=dnode.os_guess,
+            canvas_x=canvas_x,
+            canvas_y=canvas_y,
             is_online=dnode.is_online,
             status=dnode.status,
             trust_status=trust,

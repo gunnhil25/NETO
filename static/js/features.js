@@ -433,4 +433,93 @@ export class FeatureModals {
     };
     render();
   }
+
+  // 6. Collectors Status, Warnings & Quick Subnet Scan
+  async openCollectors() {
+    this.titleEl.textContent = "Discovery Collectors, Warnings & Quick Subnet Scan";
+    this.backdrop.classList.remove("hidden");
+
+    const render = async () => {
+      const status = await api.getDiscoveryStatus();
+      const cols = status.collectors || {};
+      const anyMain =
+        cols.opnsense ||
+        cols.proxmox ||
+        cols.snmp_switch ||
+        cols.unifi ||
+        cols.subnet_scanner;
+
+      const badgesHtml = Object.entries(cols)
+        .map(
+          ([name, enabled]) =>
+            `<div class="event-row" style="margin-bottom:0;">
+              <strong>${esc(name)}</strong>
+              <span class="tls-badge ${enabled ? "ok" : "warn"}">${
+              enabled ? "ENABLED" : "DISABLED"
+            }</span>
+            </div>`
+        )
+        .join("");
+
+      const warningsList = status.warnings || [];
+      const warningsHtml = warningsList.length
+        ? `<div class="event-row" style="border:1px solid #ef4444;background:rgba(239,68,68,0.14);flex-direction:column;gap:4px;">
+            <strong>Last Scan Warnings:</strong>
+            ${warningsList.map((w) => `<div class="mono svc-meta">${esc(w)}</div>`).join("")}
+          </div>`
+        : !anyMain
+        ? `<div class="event-row" style="border:1px solid #f59e0b;background:rgba(245,158,11,0.12);flex-direction:column;gap:4px;">
+            <strong>No discovery collectors are enabled in <code>.env</code>.</strong>
+            <div class="svc-meta">Enable OPNsense / Proxmox / SNMP / UniFi / <code>SUBNET_SCAN_ENABLED=true</code> in <code>.env</code> (and recreate <code>neto-app</code>), or run a Quick Subnet Scan below.</div>
+          </div>`
+        : "";
+
+      const lastSummary = status.last_run_at
+        ? `Last run: ${new Date(status.last_run_at).toLocaleString()} • Sources: ${
+            (status.sources_run || []).join(", ") || "none"
+          } • Nodes: ${status.nodes_upserted ?? 0} • Services: ${status.services_upserted ?? 0}`
+        : "No scan executed yet since container start.";
+
+      const defaultCidrs = (status.subnet_scan_cidrs || []).join(", ") || "10.32.0.0/24";
+
+      this.bodyEl.innerHTML = `
+        ${warningsHtml}
+        <form id="quick-subnet-form" style="display:flex;gap:8px;align-items:center;">
+          <input class="form-input mono" style="flex:1;" name="cidrs" required value="${esc(
+            defaultCidrs
+          )}" placeholder="10.32.0.0/24, 10.10.20.0/24" />
+          <button type="submit" id="btn-quick-subnet" class="btn btn-primary">Scan Subnet Now</button>
+        </form>
+        <div class="svc-meta mono">${esc(lastSummary)}</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          ${badgesHtml}
+        </div>
+      `;
+
+      this.bodyEl.querySelector("#quick-subnet-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = this.bodyEl.querySelector("#btn-quick-subnet");
+        const raw = new FormData(e.target).get("cidrs");
+        const cidrs = String(raw)
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        btn.disabled = true;
+        btn.textContent = "Scanning...";
+        try {
+          const res = await api.runDiscovery(cidrs);
+          this.cb.onToast(
+            `Subnet scan found ${res.nodes_upserted || 0} host(s), ${res.services_upserted || 0} service(s)`
+          );
+          await this.cb.onRefresh();
+          await render();
+        } catch (err) {
+          this.cb.onToast(`Scan error: ${err.message}`);
+          btn.disabled = false;
+          btn.textContent = "Scan Subnet Now";
+        }
+      };
+    };
+    await render();
+  }
 }

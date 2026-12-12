@@ -226,3 +226,49 @@ async def test_drift_detection_mac_ip_conflict_and_vlan_hop(
     ev_types = {e.event_type for e in events}
     assert "mac_ip_conflict" in ev_types
     assert "vlan_hop" in ev_types
+
+
+@pytest.mark.asyncio
+async def test_subnet_scanner_collector_and_api_run(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.collectors.subnet_scanner import SubnetScannerCollector
+
+    async def fake_tcp_check(self, ip: str, port: int, timeout: float = 0.35) -> bool:
+        return (ip == "10.32.0.1" and port == 443) or (ip == "10.32.0.10" and port == 8006)
+
+    async def fake_ping_check(self, ip: str) -> bool:
+        return ip == "10.32.0.25"
+
+    async def fake_rdns(self, ip: str):
+        return {"10.32.0.1": "opnsense.lan", "10.32.0.10": "pve-01.lan"}.get(ip)
+
+    monkeypatch.setattr(SubnetScannerCollector, "_tcp_check", fake_tcp_check)
+    monkeypatch.setattr(SubnetScannerCollector, "_ping_check", fake_ping_check)
+    monkeypatch.setattr(SubnetScannerCollector, "_reverse_dns", fake_rdns)
+
+    res = await client.post(
+        "/api/discovery/run", json={"subnet_cidrs": ["10.32.0.0/29"]}
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert "subnet_scanner" in body["sources_run"]
+    assert body["nodes_upserted"] == 2  # .1 and .10 is outside /29 (.1-.6)
+
+    topo = (await client.get("/api/topology")).json()
+    # Re-run on /24 to catch .10 and .25 too
+    res2 = await client.post(
+        "/api/discovery/run", json={"subnet_cidrs": ["10.32.0.0/24"]}
+    )
+    assert res2.status_code == 200
+    assert res2.json()["nodes_upserted"] == 3
+
+    topo2 = (await client.get("/api/topology")).json()
+    by_host = {n["hostname"]: n for n in topo2["nodes"]}
+    assert by_host["opnsense"]["node_type"] == "router"
+    assert by_host["pve-01"]["node_type"] == "hypervisor"
+    assert "host-10-32-0-25" in by_host
+
+    status = (await client.get("/api/discovery/status")).json()
+    assert "subnet_scanner" in status["collectors"]
+    assert status["nodes_upserted"] == 3

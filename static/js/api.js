@@ -55,7 +55,13 @@ export const api = {
   ackAllEvents: () =>
     request("/api/events/acknowledge-all", { method: "POST" }),
 
-  runDiscovery: () => request("/api/discovery/run", { method: "POST" }),
+  getDiscoveryStatus: () => request("/api/discovery/status"),
+
+  runDiscovery: (subnetCidrs = null) =>
+    request("/api/discovery/run", {
+      method: "POST",
+      body: subnetCidrs ? JSON.stringify({ subnet_cidrs: subnetCidrs }) : null,
+    }),
 
   seedDemo: () => request("/api/discovery/seed-demo?reset=true", { method: "POST" }),
 

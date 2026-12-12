@@ -273,6 +273,7 @@ document.getElementById("btn-triage").addEventListener("click", () => features.o
 document.getElementById("btn-firewall").addEventListener("click", () => features.openFirewallMatrix());
 document.getElementById("btn-snapshots").addEventListener("click", () => features.openSnapshots());
 document.getElementById("btn-export").addEventListener("click", () => features.openExport(topology, canvas.filters));
+document.getElementById("btn-collectors").addEventListener("click", () => features.openCollectors());
 
 // Left Palette Actions
 document.getElementById("btn-add-zone").addEventListener("click", () => modals.openZoneEditor(null, true));
@@ -305,8 +306,18 @@ document.getElementById("btn-discovery").addEventListener("click", async () => {
   showToast("Running discovery collectors...");
   try {
     const res = await api.runDiscovery();
-    showToast(`Discovery complete (${res.nodes_upserted || 0} nodes synced)`);
+    if (!(res.sources_run || []).length) {
+      showToast("No collectors enabled — opening Collectors & Quick Subnet Scan");
+      features.openCollectors();
+      return;
+    }
+    if ((res.warnings || []).length) {
+      showToast(`Scan finished with warning: ${res.warnings[0]}`);
+    } else {
+      showToast(`Discovery complete (${res.nodes_upserted || 0} nodes, ${res.services_upserted || 0} services)`);
+    }
     await loadTopology();
+    canvas.fit();
   } catch (err) {
     showToast(`Discovery error: ${err.message}`);
   }
