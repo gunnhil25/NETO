@@ -292,6 +292,15 @@ document.getElementById("btn-seed-demo").addEventListener("click", async () => {
   canvas.fit();
 });
 
+document.getElementById("btn-clear-data").addEventListener("click", async () => {
+  if (!confirm("Clear all topology data, zones, links, and events?")) return;
+  clearOverlayBanner();
+  inspector.close();
+  await api.clearData();
+  showToast("Cleared all topology data");
+  await loadTopology();
+});
+
 document.getElementById("btn-discovery").addEventListener("click", async () => {
   showToast("Running discovery collectors...");
   try {

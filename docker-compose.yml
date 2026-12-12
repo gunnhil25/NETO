@@ -28,7 +28,7 @@ services:
       - path: .env
         required: false
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://neto:neto_change_me@neto-db:5432/neto}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-neto}:${POSTGRES_PASSWORD:-neto_change_me}@neto-db:5432/${POSTGRES_DB:-neto}}
     ports:
       - "${APP_PORT:-8000}:8000"
 

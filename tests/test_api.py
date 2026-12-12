@@ -122,3 +122,22 @@ async def test_zones_annotations_and_events_crud(client: AsyncClient) -> None:
     ack_all = await client.post("/api/events/acknowledge-all")
     assert ack_all.status_code == 200
     assert ack_all.json()["acknowledged"] == 4
+
+
+@pytest.mark.asyncio
+async def test_clear_data_endpoint(client: AsyncClient) -> None:
+    await client.post("/api/discovery/seed-demo?reset=true")
+    topo_before = (await client.get("/api/topology")).json()
+    assert len(topo_before["nodes"]) == 17
+
+    clr = await client.post("/api/discovery/clear")
+    assert clr.status_code == 200
+    assert clr.json()["status"] == "cleared"
+
+    topo_after = (await client.get("/api/topology")).json()
+    assert topo_after["vlans"] == []
+    assert topo_after["zones"] == []
+    assert topo_after["nodes"] == []
+    assert topo_after["links"] == []
+    assert topo_after["annotations"] == []
+    assert topo_after["events"] == []

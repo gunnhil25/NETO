@@ -59,6 +59,8 @@ export const api = {
 
   seedDemo: () => request("/api/discovery/seed-demo?reset=true", { method: "POST" }),
 
+  clearData: () => request("/api/discovery/clear", { method: "POST" }),
+
   getBlastRadius: (nodeId, params = {}) => {
     const qs = new URLSearchParams();
     if (params.switch_port) qs.set("switch_port", params.switch_port);

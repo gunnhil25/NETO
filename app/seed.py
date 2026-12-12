@@ -23,24 +23,35 @@ from app.models import (
 )
 
 
+async def _delete_all_tables(db: AsyncSession) -> None:
+    await db.execute(delete(TopologySnapshot))
+    await db.execute(delete(FirewallRule))
+    await db.execute(delete(LinkMetric))
+    await db.execute(delete(Container))
+    await db.execute(delete(ProxyRoute))
+    await db.execute(delete(Event))
+    await db.execute(delete(Annotation))
+    await db.execute(delete(Link))
+    await db.execute(delete(Service))
+    await db.execute(delete(IpAddress))
+    await db.execute(delete(Interface))
+    await db.execute(delete(Node))
+    await db.execute(delete(Zone))
+    await db.execute(delete(Vlan))
+    await db.flush()
+
+
+async def clear_all_data(db: AsyncSession) -> dict[str, int]:
+    """Delete all topology, discovery, layout, and event data."""
+    await _delete_all_tables(db)
+    await db.commit()
+    return {"cleared": 1}
+
+
 async def seed_demo_data(db: AsyncSession, reset: bool = True) -> dict[str, int]:
     """Populate a realistic 5-VLAN homelab topology with all NETO features."""
     if reset:
-        await db.execute(delete(TopologySnapshot))
-        await db.execute(delete(FirewallRule))
-        await db.execute(delete(LinkMetric))
-        await db.execute(delete(Container))
-        await db.execute(delete(ProxyRoute))
-        await db.execute(delete(Event))
-        await db.execute(delete(Annotation))
-        await db.execute(delete(Link))
-        await db.execute(delete(Service))
-        await db.execute(delete(IpAddress))
-        await db.execute(delete(Interface))
-        await db.execute(delete(Node))
-        await db.execute(delete(Zone))
-        await db.execute(delete(Vlan))
-        await db.flush()
+        await _delete_all_tables(db)
     else:
         existing = await db.execute(select(Node.id).limit(1))
         if existing.scalar_one_or_none() is not None:
