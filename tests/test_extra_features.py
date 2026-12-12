@@ -232,6 +232,8 @@ async def test_drift_detection_mac_ip_conflict_and_vlan_hop(
 async def test_subnet_scanner_collector_and_api_run(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from app.collectors.latency_prober import LatencyProber
+    from app.collectors.service_prober import AsyncServiceProber
     from app.collectors.subnet_scanner import SubnetScannerCollector
 
     async def fake_tcp_check(self, ip: str, port: int, timeout: float = 0.35) -> bool:
@@ -243,9 +245,17 @@ async def test_subnet_scanner_collector_and_api_run(
     async def fake_rdns(self, ip: str):
         return {"10.32.0.1": "opnsense.lan", "10.32.0.10": "pve-01.lan"}.get(ip)
 
+    async def fake_probe_collect(self):
+        return DiscoveryResult(source="service_prober")
+
+    async def fake_latency_probe(self, db):
+        return 0
+
     monkeypatch.setattr(SubnetScannerCollector, "_tcp_check", fake_tcp_check)
     monkeypatch.setattr(SubnetScannerCollector, "_ping_check", fake_ping_check)
     monkeypatch.setattr(SubnetScannerCollector, "_reverse_dns", fake_rdns)
+    monkeypatch.setattr(AsyncServiceProber, "collect", fake_probe_collect)
+    monkeypatch.setattr(LatencyProber, "probe_core_links", fake_latency_probe)
 
     res = await client.post(
         "/api/discovery/run", json={"subnet_cidrs": ["10.32.0.0/29"]}
@@ -253,10 +263,9 @@ async def test_subnet_scanner_collector_and_api_run(
     assert res.status_code == 200
     body = res.json()
     assert "subnet_scanner" in body["sources_run"]
-    assert body["nodes_upserted"] == 2  # .1 and .10 is outside /29 (.1-.6)
+    assert body["nodes_upserted"] == 1  # .1 is in /29 (.1-.6); .10 and .25 are outside
 
-    topo = (await client.get("/api/topology")).json()
-    # Re-run on /24 to catch .10 and .25 too
+    # Re-run on /24 to catch .1, .10, and .25
     res2 = await client.post(
         "/api/discovery/run", json={"subnet_cidrs": ["10.32.0.0/24"]}
     )
