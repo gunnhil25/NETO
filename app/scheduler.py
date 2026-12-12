@@ -1,0 +1,636 @@
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+from urllib.parse import urlparse
+
+import httpx
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.collectors.base import (
+    DiscoveredLink,
+    DiscoveredNode,
+    DiscoveryResult,
+    is_locally_administered_mac,
+    normalize_mac,
+)
+from app.collectors.docker_host import DockerHostCollector
+from app.collectors.latency_prober import LatencyProber
+from app.collectors.opnsense import OPNsenseCollector
+from app.collectors.proxmox import ProxmoxCollector
+from app.collectors.reverse_proxy import ReverseProxyCollector
+from app.collectors.service_prober import AsyncServiceProber
+from app.collectors.snmp_switch import SnmpSwitchCollector
+from app.collectors.unifi import UniFiCollector
+from app.config import get_settings
+from app.database import AsyncSessionLocal
+from app.models import (
+    Container,
+    Event,
+    Interface,
+    IpAddress,
+    Link,
+    Node,
+    ProxyRoute,
+    Service,
+    Vlan,
+)
+
+logger = logging.getLogger(__name__)
+
+_scheduler: Optional[AsyncIOScheduler] = None
+_last_run_summary: dict[str, Any] = {"status": "idle", "last_run_at": None}
+
+
+def get_discovery_status() -> dict[str, Any]:
+    settings = get_settings()
+    return {
+        "scheduler_enabled": settings.discovery_enabled,
+        "interval_minutes": settings.discovery_interval_minutes,
+        "collectors": {
+            "opnsense": OPNsenseCollector(settings).is_enabled(),
+            "proxmox": ProxmoxCollector(settings).is_enabled(),
+            "snmp_switch": SnmpSwitchCollector(settings).is_enabled(),
+            "unifi": UniFiCollector(settings).is_enabled(),
+            "reverse_proxy": ReverseProxyCollector(settings).is_enabled(),
+            "docker_host": DockerHostCollector(settings).is_enabled(),
+            "service_prober": AsyncServiceProber(settings).is_enabled(),
+            "latency_prober": LatencyProber(settings).is_enabled(),
+        },
+        **_last_run_summary,
+    }
+
+
+async def _scheduled_job() -> None:
+    async with AsyncSessionLocal() as db:
+        await run_discovery_cycle(db)
+
+
+def start_scheduler() -> None:
+    global _scheduler
+    settings = get_settings()
+    if not settings.discovery_enabled or _scheduler is not None:
+        return
+    _scheduler = AsyncIOScheduler()
+    _scheduler.add_job(
+        _scheduled_job,
+        "interval",
+        minutes=settings.discovery_interval_minutes,
+        id="neto_discovery",
+        replace_existing=True,
+    )
+    _scheduler.start()
+    logger.info(
+        "Discovery scheduler started (interval=%sm)", settings.discovery_interval_minutes
+    )
+
+
+def stop_scheduler() -> None:
+    global _scheduler
+    if _scheduler is not None:
+        _scheduler.shutdown(wait=False)
+        _scheduler = None
+
+
+async def _send_webhook(webhook_url: str, events: list[Event]) -> None:
+    if not webhook_url or not events:
+        return
+    lines = [f"[{e.event_type}] {e.details_json}" for e in events[:10]]
+    payload = {"content": "NETO Drift Alert:\n" + "\n".join(lines), "events": lines}
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            await client.post(webhook_url, json=payload)
+    except Exception as exc:
+        logger.debug("Webhook dispatch failed: %s", exc)
+
+
+async def run_discovery_cycle(db: AsyncSession) -> dict[str, Any]:
+    global _last_run_summary
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+
+    collectors = [
+        OPNsenseCollector(settings),
+        ProxmoxCollector(settings),
+        SnmpSwitchCollector(settings),
+        UniFiCollector(settings),
+        ReverseProxyCollector(settings),
+        DockerHostCollector(settings),
+    ]
+    results: list[DiscoveryResult] = []
+    for col in collectors:
+        if col.is_enabled():
+            results.append(await col.collect())
+
+    nodes_upserted = 0
+    links_upserted = 0
+    services_upserted = 0
+    drift_events: list[Event] = []
+    warnings: list[str] = []
+
+    for res in results:
+        warnings.extend(res.warnings)
+        n_count, l_count, evs = await reconcile_result(db, res, now)
+        nodes_upserted += n_count
+        links_upserted += l_count
+        drift_events.extend(evs)
+
+    # Run service prober against active IPs
+    prober = AsyncServiceProber(settings)
+    if prober.is_enabled() and results:
+        active_ips_res = await db.execute(
+            select(IpAddress.ip_address).where(IpAddress.is_online.is_(True))
+        )
+        prober.target_ips = [str(row[0]) for row in active_ips_res.all()]
+        if prober.target_ips:
+            probe_res = await prober.collect()
+            svc_count, svc_evs = await reconcile_services(db, probe_res, now)
+            services_upserted = svc_count
+            drift_events.extend(svc_evs)
+
+    # Probe core link latencies
+    lat_prober = LatencyProber(settings)
+    if lat_prober.is_enabled() and results:
+        await lat_prober.probe_core_links(db)
+
+    await db.commit()
+    await _send_webhook(settings.webhook_url, drift_events)
+
+    summary = {
+        "status": "completed",
+        "last_run_at": now.isoformat(),
+        "sources_run": [r.source for r in results],
+        "nodes_upserted": nodes_upserted,
+        "links_upserted": links_upserted,
+        "services_upserted": services_upserted,
+        "drift_events": len(drift_events),
+        "warnings": warnings,
+    }
+    _last_run_summary = summary
+    return summary
+
+
+async def reconcile_result(
+    db: AsyncSession, res: DiscoveryResult, now: datetime
+) -> tuple[int, int, list[Event]]:
+    vlans_res = await db.execute(select(Vlan))
+    vlan_by_tag = {v.vlan_tag: v for v in vlans_res.scalars().all()}
+
+    ifaces_res = await db.execute(
+        select(Interface).options(selectinload(Interface.ip_addresses))
+    )
+    iface_by_mac = {normalize_mac(i.mac_address): i for i in ifaces_res.scalars().all()}
+    nodes_res = await db.execute(select(Node))
+    node_by_id = {n.id: n for n in nodes_res.scalars().all()}
+    node_by_hostname = {n.hostname.lower(): n for n in node_by_id.values()}
+
+    # Index static IP -> MAC for collision detection
+    static_ip_owner: dict[str, tuple[str, int]] = {}
+    for ifc in iface_by_mac.values():
+        for ip_obj in ifc.ip_addresses:
+            if ip_obj.allocation_type == "static":
+                static_ip_owner[str(ip_obj.ip_address)] = (
+                    normalize_mac(ifc.mac_address),
+                    ifc.node_id,
+                )
+
+    events: list[Event] = []
+    nodes_count = 0
+    for dnode in res.nodes:
+        node = await _upsert_node(
+            db,
+            dnode,
+            now,
+            iface_by_mac,
+            node_by_id,
+            node_by_hostname,
+            vlan_by_tag,
+            static_ip_owner,
+            events,
+        )
+        nodes_count += 1
+        node_by_id[node.id] = node
+        node_by_hostname[node.hostname.lower()] = node
+
+    for dnode in res.nodes:
+        if dnode.parent_hostname:
+            child = node_by_hostname.get(dnode.hostname.lower())
+            parent = node_by_hostname.get(dnode.parent_hostname.lower())
+            if child and parent and child.parent_node_id != parent.id:
+                child.parent_node_id = parent.id
+
+    links_count = 0
+    for dlink in res.links:
+        if await _upsert_link(db, dlink, now, iface_by_mac, node_by_hostname):
+            links_count += 1
+
+    # Reconcile containers
+    for dcont in res.containers:
+        host_node = node_by_hostname.get(dcont.node_hostname.lower())
+        if not host_node:
+            continue
+        existing_c = await db.execute(
+            select(Container).where(
+                Container.node_id == host_node.id,
+                Container.container_id == dcont.container_id,
+            )
+        )
+        c_obj = existing_c.scalar_one_or_none()
+        if c_obj is None:
+            db.add(
+                Container(
+                    node_id=host_node.id,
+                    container_id=dcont.container_id,
+                    name=dcont.name,
+                    image=dcont.image,
+                    status=dcont.status,
+                    ports_json=dcont.ports,
+                    compose_project=dcont.compose_project,
+                    last_seen=now,
+                )
+            )
+        else:
+            c_obj.name = dcont.name
+            c_obj.image = dcont.image
+            c_obj.status = dcont.status
+            c_obj.ports_json = dcont.ports
+            c_obj.compose_project = dcont.compose_project
+            c_obj.last_seen = now
+
+    # Reconcile proxy routes by matching target IP against known IpAddress rows
+    if res.proxy_routes:
+        ips_res = await db.execute(
+            select(IpAddress).options(
+                selectinload(IpAddress.interface), selectinload(IpAddress.services)
+            )
+        )
+        ip_map = {str(ip.ip_address): ip for ip in ips_res.scalars().all()}
+        for droute in res.proxy_routes:
+            parsed = urlparse(droute.target_url)
+            target_host = parsed.hostname or ""
+            target_port = parsed.port
+            ip_obj = ip_map.get(target_host)
+            if not ip_obj or not ip_obj.interface:
+                continue
+            matched_svc = next(
+                (s for s in ip_obj.services if target_port and s.port == target_port),
+                None,
+            )
+            existing_r = await db.execute(
+                select(ProxyRoute).where(
+                    ProxyRoute.node_id == ip_obj.interface.node_id,
+                    ProxyRoute.domain == droute.domain,
+                )
+            )
+            r_obj = existing_r.scalar_one_or_none()
+            if r_obj is None:
+                db.add(
+                    ProxyRoute(
+                        service_id=matched_svc.id if matched_svc else None,
+                        node_id=ip_obj.interface.node_id,
+                        domain=droute.domain,
+                        target_url=droute.target_url,
+                        provider=droute.provider,
+                        is_external=droute.is_external,
+                        tls_enabled=droute.tls_enabled,
+                    )
+                )
+            else:
+                r_obj.target_url = droute.target_url
+                r_obj.provider = droute.provider
+                r_obj.service_id = matched_svc.id if matched_svc else r_obj.service_id
+
+    return nodes_count, links_count, events
+
+
+async def _upsert_node(
+    db: AsyncSession,
+    dnode: DiscoveredNode,
+    now: datetime,
+    iface_by_mac: dict[str, Interface],
+    node_by_id: dict[int, Node],
+    node_by_hostname: dict[str, Node],
+    vlan_by_tag: dict[int, Vlan],
+    static_ip_owner: dict[str, tuple[str, int]],
+    events: list[Event],
+) -> Node:
+    node: Optional[Node] = None
+    for diface in dnode.interfaces:
+        mac = normalize_mac(diface.mac_address)
+        if mac in iface_by_mac:
+            node = node_by_id.get(iface_by_mac[mac].node_id)
+            break
+
+    if node is None:
+        node = node_by_hostname.get(dnode.hostname.lower())
+
+    any_randomized = any(
+        is_locally_administered_mac(i.mac_address) for i in dnode.interfaces
+    )
+
+    if node is None:
+        trust = "ephemeral" if any_randomized else "unknown"
+        node = Node(
+            hostname=dnode.hostname,
+            node_type=dnode.node_type,
+            vendor_oui=dnode.vendor_oui,
+            os_guess=dnode.os_guess,
+            is_online=dnode.is_online,
+            status=dnode.status,
+            trust_status=trust,
+            first_seen=now,
+            last_seen=now,
+        )
+        db.add(node)
+        await db.flush()
+        ev_type = "rogue_device" if not any_randomized else "new_device"
+        ev = Event(
+            event_type=ev_type,
+            node_id=node.id,
+            details_json={
+                "hostname": node.hostname,
+                "node_type": node.node_type,
+                "randomized_mac": any_randomized,
+            },
+            created_at=now,
+        )
+        db.add(ev)
+        events.append(ev)
+    else:
+        if node.is_online and not dnode.is_online:
+            ev = Event(
+                event_type="node_offline",
+                node_id=node.id,
+                details_json={"hostname": node.hostname},
+                created_at=now,
+            )
+            db.add(ev)
+            events.append(ev)
+        node.is_online = dnode.is_online
+        node.status = dnode.status
+        node.last_seen = now
+        if dnode.vendor_oui and not node.vendor_oui:
+            node.vendor_oui = dnode.vendor_oui
+        if dnode.os_guess and not node.os_guess:
+            node.os_guess = dnode.os_guess
+
+    for diface in dnode.interfaces:
+        mac = normalize_mac(diface.mac_address)
+        is_rand = is_locally_administered_mac(mac)
+        iface = iface_by_mac.get(mac)
+        existing_ips: dict[str, IpAddress] = {}
+        if iface is None:
+            iface = Interface(
+                node_id=node.id,
+                mac_address=mac,
+                interface_name=diface.interface_name,
+                switch_port=diface.switch_port,
+                ap_bssid=diface.ap_bssid,
+                ssid=diface.ssid,
+                rssi=diface.rssi,
+                is_randomized_mac=is_rand,
+                is_online=True,
+                first_seen=now,
+                last_seen=now,
+            )
+            db.add(iface)
+            await db.flush()
+            iface_by_mac[mac] = iface
+        else:
+            iface.last_seen = now
+            iface.is_online = True
+            iface.is_randomized_mac = is_rand
+            if diface.interface_name:
+                iface.interface_name = diface.interface_name
+            if diface.switch_port:
+                iface.switch_port = diface.switch_port
+            if diface.ap_bssid:
+                iface.ap_bssid = diface.ap_bssid
+            if diface.ssid:
+                iface.ssid = diface.ssid
+            if diface.rssi is not None:
+                iface.rssi = diface.rssi
+            existing_ips = {str(ip.ip_address): ip for ip in iface.ip_addresses}
+        for dip in diface.ip_addresses:
+            vlan_id = vlan_by_tag[dip.vlan_tag].id if dip.vlan_tag in vlan_by_tag else None
+
+            # Drift check: static IP claimed by another MAC
+            owner = static_ip_owner.get(dip.ip_address)
+            if owner and owner[0] != mac:
+                ev = Event(
+                    event_type="mac_ip_conflict",
+                    node_id=node.id,
+                    details_json={
+                        "ip": dip.ip_address,
+                        "expected_mac": owner[0],
+                        "claiming_mac": mac,
+                    },
+                    created_at=now,
+                )
+                db.add(ev)
+                events.append(ev)
+
+            ip_obj = existing_ips.get(dip.ip_address)
+            if ip_obj is None:
+                if existing_ips:
+                    old_obj = next(iter(existing_ips.values()))
+                    if vlan_id is not None and old_obj.vlan_id is not None and old_obj.vlan_id != vlan_id:
+                        ev_hop = Event(
+                            event_type="vlan_hop",
+                            node_id=node.id,
+                            details_json={
+                                "mac": mac,
+                                "old_vlan_id": old_obj.vlan_id,
+                                "new_vlan_id": vlan_id,
+                                "new_ip": dip.ip_address,
+                            },
+                            created_at=now,
+                        )
+                        db.add(ev_hop)
+                        events.append(ev_hop)
+                    else:
+                        ev_ip = Event(
+                            event_type="ip_change",
+                            node_id=node.id,
+                            details_json={
+                                "old_ip": str(old_obj.ip_address),
+                                "new_ip": dip.ip_address,
+                            },
+                            created_at=now,
+                        )
+                        db.add(ev_ip)
+                        events.append(ev_ip)
+                ip_obj = IpAddress(
+                    interface_id=iface.id,
+                    vlan_id=vlan_id,
+                    ip_address=dip.ip_address,
+                    allocation_type=dip.allocation_type,
+                    dns_name=dip.dns_name,
+                    is_online=True,
+                    first_seen=now,
+                    last_seen=now,
+                )
+                db.add(ip_obj)
+                await db.flush()
+                existing_ips[dip.ip_address] = ip_obj
+            else:
+                ip_obj.last_seen = now
+                ip_obj.is_online = True
+                if vlan_id is not None and ip_obj.vlan_id is not None and ip_obj.vlan_id != vlan_id:
+                    ev_hop = Event(
+                        event_type="vlan_hop",
+                        node_id=node.id,
+                        details_json={
+                            "ip": dip.ip_address,
+                            "old_vlan_id": ip_obj.vlan_id,
+                            "new_vlan_id": vlan_id,
+                        },
+                        created_at=now,
+                    )
+                    db.add(ev_hop)
+                    events.append(ev_hop)
+                    ip_obj.vlan_id = vlan_id
+                elif vlan_id is not None:
+                    ip_obj.vlan_id = vlan_id
+                if dip.dns_name:
+                    ip_obj.dns_name = dip.dns_name
+
+    return node
+
+
+async def _upsert_link(
+    db: AsyncSession,
+    dlink: DiscoveredLink,
+    now: datetime,
+    iface_by_mac: dict[str, Interface],
+    node_by_hostname: dict[str, Node],
+) -> bool:
+    src_id = None
+    dst_id = None
+    if dlink.source_hostname and dlink.source_hostname.lower() in node_by_hostname:
+        src_id = node_by_hostname[dlink.source_hostname.lower()].id
+    elif dlink.source_mac and normalize_mac(dlink.source_mac) in iface_by_mac:
+        src_id = iface_by_mac[normalize_mac(dlink.source_mac)].node_id
+
+    if dlink.target_hostname and dlink.target_hostname.lower() in node_by_hostname:
+        dst_id = node_by_hostname[dlink.target_hostname.lower()].id
+    elif dlink.target_mac and normalize_mac(dlink.target_mac) in iface_by_mac:
+        dst_id = iface_by_mac[normalize_mac(dlink.target_mac)].node_id
+
+    if not src_id or not dst_id or src_id == dst_id:
+        return False
+
+    res = await db.execute(
+        select(Link).where(
+            Link.source_node_id == src_id,
+            Link.target_node_id == dst_id,
+            Link.link_type == dlink.link_type,
+        )
+    )
+    link = res.scalar_one_or_none()
+    if link is None:
+        link = Link(
+            source_node_id=src_id,
+            target_node_id=dst_id,
+            link_type=dlink.link_type,
+            port_label=dlink.port_label,
+            speed_label=dlink.speed_label,
+            is_online=True,
+            first_seen=now,
+            last_seen=now,
+        )
+        db.add(link)
+    else:
+        link.last_seen = now
+        link.is_online = True
+        if dlink.port_label:
+            link.port_label = dlink.port_label
+        if dlink.speed_label:
+            link.speed_label = dlink.speed_label
+    return True
+
+
+async def reconcile_services(
+    db: AsyncSession, probe_res: DiscoveryResult, now: datetime
+) -> tuple[int, list[Event]]:
+    ips_res = await db.execute(
+        select(IpAddress).options(
+            selectinload(IpAddress.interface), selectinload(IpAddress.services)
+        )
+    )
+    ip_objs = list(ips_res.scalars().all())
+    by_ip: dict[str, IpAddress] = {str(ip.ip_address): ip for ip in ip_objs}
+
+    events: list[Event] = []
+    count = 0
+    for dsvc in probe_res.services:
+        ip_obj = by_ip.get(dsvc.ip_address)
+        if not ip_obj:
+            continue
+        existing = next(
+            (s for s in ip_obj.services if s.port == dsvc.port and s.protocol == dsvc.protocol),
+            None,
+        )
+        expires_at = dsvc.tls_expires_at if isinstance(dsvc.tls_expires_at, datetime) else None
+
+        if existing is None:
+            db.add(
+                Service(
+                    ip_address_id=ip_obj.id,
+                    port=dsvc.port,
+                    protocol=dsvc.protocol,
+                    service_name=dsvc.service_name,
+                    http_title=dsvc.http_title,
+                    tls_cn=dsvc.tls_cn,
+                    tls_expires_at=expires_at,
+                    url=dsvc.url,
+                    is_online=True,
+                    first_seen=now,
+                    last_seen=now,
+                )
+            )
+            ev = Event(
+                event_type="port_opened",
+                node_id=ip_obj.interface.node_id,
+                details_json={
+                    "ip": dsvc.ip_address,
+                    "port": dsvc.port,
+                    "service": dsvc.http_title or dsvc.service_name,
+                },
+                created_at=now,
+            )
+            db.add(ev)
+            events.append(ev)
+        else:
+            existing.last_seen = now
+            existing.is_online = True
+            if dsvc.http_title:
+                existing.http_title = dsvc.http_title
+            if dsvc.tls_cn:
+                existing.tls_cn = dsvc.tls_cn
+            if expires_at is not None:
+                existing.tls_expires_at = expires_at
+            if dsvc.url:
+                existing.url = dsvc.url
+
+        if expires_at is not None and expires_at <= now + timedelta(days=14):
+            ev_tls = Event(
+                event_type="tls_expiring",
+                node_id=ip_obj.interface.node_id,
+                details_json={
+                    "ip": dsvc.ip_address,
+                    "port": dsvc.port,
+                    "tls_cn": dsvc.tls_cn,
+                    "expires_at": expires_at.isoformat(),
+                },
+                created_at=now,
+            )
+            db.add(ev_tls)
+            events.append(ev_tls)
+
+        count += 1
+    return count, events
