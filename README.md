@@ -20,7 +20,14 @@ NETO is a self-hosted web application that discovers, maps, and visualizes a mul
 ```bash
 cp .env.example .env
 # Edit .env with your PostgreSQL password and optional collector credentials
-docker compose up -d --build
+docker compose pull
+docker compose up -d
+```
+
+To build from local source instead of pulling the prebuilt GHCR image:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 ```
 
 Populate the 5-VLAN homelab demo topology:
@@ -65,8 +72,13 @@ NETO's collectors use standard Layer-3 HTTP/HTTPS, SNMP (`UDP/161`), and TCP soc
    cd NETO
    cp .env.example .env
    # Edit .env: set POSTGRES_PASSWORD and your OPNsense / Proxmox / SNMP / UniFi credentials
-   docker compose up -d --build
+   docker compose pull
+   docker compose up -d
    docker compose exec neto-app python -m app.cli --seed-demo   # optional demo data
+   ```
+   To update later without pulling git or rebuilding:
+   ```bash
+   docker compose pull && docker compose up -d
    ```
 3. Open `http://<lxc-ip>:8000`.
 
@@ -113,7 +125,8 @@ NETO's collectors use standard Layer-3 HTTP/HTTPS, SNMP (`UDP/161`), and TCP soc
 git clone https://github.com/gunnhil25/NETO.git
 cd NETO
 copy .env.example .env
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 docker compose exec neto-app python -m app.cli --seed-demo
 ```
 

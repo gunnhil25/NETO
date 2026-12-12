@@ -18,7 +18,7 @@ services:
       - "5432:5432"
 
   neto-app:
-    build: .
+    image: ghcr.io/gunnhil25/neto:latest
     container_name: neto-app
     restart: unless-stopped
     depends_on:

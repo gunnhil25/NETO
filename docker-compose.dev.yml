@@ -1,0 +1,3 @@
+services:
+  neto-app:
+    build: .

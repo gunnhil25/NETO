@@ -1,0 +1,31 @@
+name: Build and Publish NETO Image
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and push image
+        run: |
+          IMAGE="ghcr.io/gunnhil25/neto"
+          SHA_TAG="sha-$(git rev-parse --short HEAD)"
+          docker build -t "${IMAGE}:latest" -t "${IMAGE}:${SHA_TAG}" .
+          docker push "${IMAGE}:latest"
+          docker push "${IMAGE}:${SHA_TAG}"
