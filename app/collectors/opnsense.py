@@ -71,18 +71,31 @@ class OPNsenseCollector(BaseCollector):
         client = self._client or self._build_client()
         try:
             arp_entries = await self._fetch_json(client, "/api/diagnostics/interface/getArp")
-            dhcp_data = await self._fetch_json(client, "/api/dhcpv4/leases/searchLease")
+            if arp_entries is None:
+                result.warnings.append(
+                    "Failed to fetch /api/diagnostics/interface/getArp — check URL, API key/secret, and 'Diagnostics: ARP Table' privilege."
+                )
+                return result
+
+            isc_data = await self._fetch_json(client, "/api/dhcpv4/leases/searchLease")
+            dnsmasq_leases = await self._fetch_json(client, "/api/dnsmasq/leases/search")
+            kea_leases = await self._fetch_json(client, "/api/kea/leases4/search")
             unbound_data = await self._fetch_json(
                 client, "/api/unbound/settings/searchHostOverride"
             )
+            dnsmasq_hosts = await self._fetch_json(
+                client, "/api/dnsmasq/settings/searchHost"
+            )
 
             dhcp_by_mac: dict[str, dict[str, Any]] = {}
-            for row in (dhcp_data or {}).get("rows", []):
-                mac = row.get("mac")
-                if mac:
-                    dhcp_by_mac[normalize_mac(mac)] = row
+            for source_data in (isc_data, dnsmasq_leases, kea_leases):
+                for row in (source_data or {}).get("rows", []):
+                    raw_m = row.get("mac") or row.get("hwaddr")
+                    if raw_m:
+                        dhcp_by_mac[normalize_mac(raw_m)] = row
 
             dns_by_ip: dict[str, str] = {}
+            static_macs: set[str] = set()
             for row in (unbound_data or {}).get("rows", []):
                 server_ip = row.get("server")
                 host = row.get("hostname")
@@ -90,6 +103,17 @@ class OPNsenseCollector(BaseCollector):
                 if server_ip and host:
                     fqdn = f"{host}.{domain}" if domain else host
                     dns_by_ip[str(server_ip).strip()] = fqdn
+
+            for row in (dnsmasq_hosts or {}).get("rows", []):
+                ip_val = row.get("ip")
+                host = row.get("host") or row.get("hostname")
+                domain = row.get("domain")
+                raw_m = row.get("hwaddr") or row.get("mac")
+                if raw_m:
+                    static_macs.add(normalize_mac(raw_m))
+                if ip_val and host:
+                    fqdn = f"{host}.{domain}" if domain else host
+                    dns_by_ip[str(ip_val).strip()] = fqdn
 
             nodes_by_mac: dict[str, DiscoveredNode] = {}
             entries = arp_entries if isinstance(arp_entries, list) else (arp_entries or {}).get("arp", [])
@@ -111,9 +135,17 @@ class OPNsenseCollector(BaseCollector):
                     or f"host-{ip.replace('.', '-')}"
                 )
                 if hostname in ("?", "(incomplete)"):
-                    hostname = (lease.get("hostname") or "").strip() or f"host-{ip.replace('.', '-')}"
+                    hostname = (
+                        (lease.get("hostname") or "").strip()
+                        or (dns_name.split(".")[0] if dns_name else "")
+                        or f"host-{ip.replace('.', '-')}"
+                    )
 
-                alloc = "dhcp" if lease else "static"
+                is_reserved = str(lease.get("is_reserved", "")).lower() in ("1", "true", "yes")
+                if mac in static_macs or is_reserved or not lease:
+                    alloc = "static"
+                else:
+                    alloc = "dhcp"
                 vlan_tag = _infer_vlan_tag(intf, ip)
                 vendor = entry.get("manufacturer") or lookup_oui(mac)
 

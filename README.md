@@ -50,13 +50,16 @@ Best starting point—discovers active hosts on any IPv4 subnet without needing 
 3. Ensure NETO's LXC/host firewall allows TCP/ICMP probes to those subnets.
 4. Click **Test Connection** → **Save & Scan Now**.
 
-### 2. OPNsense (ARP, DHCP Leases & Unbound DNS)
-1. **Create a read-only group & user (recommended):**
+### 2. OPNsense (ARP, Dnsmasq/ISC/Kea DHCP & DNS)
+1. **Create a group & user (recommended):**
    - In OPNsense Web UI, go to **System → Access → Groups**, click **`+`**, name it `neto-ro`, and save.
    - Click the **Edit** icon on `neto-ro` → **Assigned Privileges** and select:
-     - `Diagnostics: ARP Table`
-     - `Services: DHCPv4: Leases` *(or `Kea DHCP` if using Kea)*
-     - `Services: Unbound DNS`
+     - `Diagnostics: ARP Table` *(required)*
+     - **DHCP/DNS (pick what you run):**
+       - **Dnsmasq DHCP/DNS:** `Services: Dnsmasq DNS/DHCP: Settings` *(OPNsense bundles Dnsmasq's `/api/dnsmasq/leases/search` endpoint under this privilege)*
+       - **ISC DHCPv4:** `Services: DHCPv4: Leases`
+       - **Kea DHCP:** `Services: Kea DHCP`
+       - **Unbound DNS** *(if used)*: `Services: Unbound DNS`
    - Go to **System → Access → Users**, click **`+`**, create user `neto`, add it to `neto-ro`, and **Save**.
 2. **Generate the API key:**
    - Edit the `neto` user, scroll down to **API keys**, and click **`+`**.

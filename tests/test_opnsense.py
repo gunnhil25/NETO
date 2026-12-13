@@ -80,3 +80,76 @@ async def test_opnsense_collector_parses_arp_dhcp_unbound() -> None:
     assert ips["10.10.20.5"].vlan_tag == 20
     assert ips["10.10.20.5"].dns_name == "truenas.lab.home.arpa"
     assert ips["10.10.10.5"].vlan_tag == 10
+
+
+@pytest.mark.asyncio
+async def test_opnsense_collector_supports_dnsmasq_dhcp() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/diagnostics/interface/getArp":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "mac": "18:31:bf:77:88:01",
+                        "ip": "10.32.0.50",
+                        "intf": "igb0_vlan32",
+                        "hostname": "?",
+                    },
+                    {
+                        "mac": "bc:24:11:aa:bb:cc",
+                        "ip": "10.32.0.110",
+                        "intf": "igb0_vlan32",
+                        "hostname": "?",
+                    },
+                ],
+            )
+        if request.url.path == "/api/dnsmasq/leases/search":
+            return httpx.Response(
+                200,
+                json={
+                    "rows": [
+                        {
+                            "hwaddr": "18:31:bf:77:88:01",
+                            "address": "10.32.0.50",
+                            "hostname": "gaming-pc",
+                            "is_reserved": "0",
+                        },
+                        {
+                            "hwaddr": "bc:24:11:aa:bb:cc",
+                            "address": "10.32.0.110",
+                            "hostname": "neto-lxc",
+                            "is_reserved": "1",
+                        },
+                    ]
+                },
+            )
+        if request.url.path == "/api/dnsmasq/settings/searchHost":
+            return httpx.Response(
+                200,
+                json={
+                    "rows": [
+                        {
+                            "host": "neto-lxc",
+                            "domain": "home.arpa",
+                            "ip": "10.32.0.110",
+                            "hwaddr": "bc:24:11:aa:bb:cc",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport, base_url="https://opnsense.local") as client:
+        collector = OPNsenseCollector(Settings(opnsense_enabled=True), client=client)
+        result = await collector.collect()
+
+    assert not result.warnings
+    assert len(result.nodes) == 2
+
+    pc = next(n for n in result.nodes if n.hostname == "gaming-pc")
+    assert pc.interfaces[0].ip_addresses[0].allocation_type == "dhcp"
+
+    neto = next(n for n in result.nodes if n.hostname == "neto-lxc")
+    assert neto.interfaces[0].ip_addresses[0].allocation_type == "static"
+    assert neto.interfaces[0].ip_addresses[0].dns_name == "neto-lxc.home.arpa"

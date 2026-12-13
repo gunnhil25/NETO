@@ -17,9 +17,9 @@ const COLLECTOR_CATALOG = [
   {
     key: "opnsense",
     title: "OPNsense",
-    desc: "Polls ARP table, DHCPv4 leases, and Unbound DNS overrides for MACs, OUIs & VLANs.",
+    desc: "Polls ARP table, DHCP leases (Dnsmasq, ISC & Kea), and DNS overrides for MACs, OUIs & VLANs.",
     steps: [
-      "In OPNsense Web UI, open <strong>System &rarr; Access &rarr; Groups</strong> and create a read-only group (e.g. <code>neto-ro</code>) with privileges: <code>Diagnostics: ARP Table</code>, <code>Services: DHCPv4: Leases</code>, and <code>Services: Unbound DNS</code>.",
+      "In OPNsense Web UI, open <strong>System &rarr; Access &rarr; Groups</strong> and create a group (e.g. <code>neto-ro</code>) with <code>Diagnostics: ARP Table</code> plus your DHCP/DNS privilege: <code>Services: Dnsmasq DNS/DHCP: Settings</code> (for Dnsmasq), <code>Services: DHCPv4: Leases</code> (for ISC), or <code>Services: Kea DHCP</code> (for Kea) and optionally <code>Services: Unbound DNS</code>.",
       "Open <strong>System &rarr; Access &rarr; Users</strong>, create user <code>neto</code>, add it to <code>neto-ro</code>, and click <strong>Create and download API key</strong>.",
       "Paste your OPNsense URL, API Key, and API Secret below, then click <strong>Test Connection</strong>.",
     ],
