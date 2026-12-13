@@ -1,5 +1,124 @@
 import { api } from "./api.js";
 
+const COLLECTOR_CATALOG = [
+  {
+    key: "subnet_scanner",
+    title: "Subnet Scanner",
+    desc: "Zero-config TCP/ICMP host & rDNS scanner for any IPv4 subnet.",
+    steps: [
+      "Enter one or more comma-separated IPv4 CIDR subnets (e.g. <code>10.32.0.0/24</code> or <code>10.10.10.0/24, 10.10.20.0/24</code>).",
+      "Ensure your LXC/firewall allows TCP/ICMP probes from NETO to those subnets.",
+      "Enable this collector and click <strong>Test Connection</strong> or <strong>Save &amp; Start Scanning</strong>.",
+    ],
+    fields: [
+      { name: "subnet_scan_cidrs", label: "Subnets (comma-separated CIDRs)", type: "text", placeholder: "10.32.0.0/24, 10.10.20.0/24" },
+    ],
+  },
+  {
+    key: "opnsense",
+    title: "OPNsense",
+    desc: "Polls ARP table, DHCPv4 leases, and Unbound DNS overrides for MACs, OUIs & VLANs.",
+    steps: [
+      "In OPNsense Web UI, open <strong>System &rarr; Access &rarr; Groups</strong> and create a read-only group (e.g. <code>neto-ro</code>) with privileges: <code>Diagnostics: ARP Table</code>, <code>Services: DHCPv4: Leases</code>, and <code>Services: Unbound DNS</code>.",
+      "Open <strong>System &rarr; Access &rarr; Users</strong>, create user <code>neto</code>, add it to <code>neto-ro</code>, and click <strong>Create and download API key</strong>.",
+      "Paste your OPNsense URL, API Key, and API Secret below, then click <strong>Test Connection</strong>.",
+    ],
+    fields: [
+      { name: "opnsense_url", label: "OPNsense URL", type: "text", placeholder: "https://10.10.10.1" },
+      { name: "opnsense_api_key", label: "API Key", type: "text", placeholder: "OPNsense API key" },
+      { name: "opnsense_api_secret", label: "API Secret", type: "password", placeholder: "OPNsense API secret" },
+      { name: "opnsense_verify_ssl", label: "Verify TLS Certificate", type: "checkbox" },
+    ],
+  },
+  {
+    key: "proxmox",
+    title: "Proxmox VE",
+    desc: "Maps physical Proxmox hypervisors and attaches child QEMU VMs & LXC containers.",
+    steps: [
+      "In Proxmox UI, go to <strong>Datacenter &rarr; Permissions &rarr; API Tokens</strong> and click <strong>Add</strong>.",
+      "Select user <code>root@pam</code>, enter Token ID <code>neto-auditor</code>, and (if Privilege Separation is checked) grant <code>PVEAuditor</code> on path <code>/</code> under <strong>Permissions</strong>.",
+      "Enter your Proxmox URL (<code>https://ip:8006</code>), full Token ID (<code>root@pam!neto-auditor</code>), and Token Secret UUID below.",
+    ],
+    fields: [
+      { name: "proxmox_url", label: "Proxmox URL", type: "text", placeholder: "https://10.10.20.10:8006" },
+      { name: "proxmox_token_id", label: "Token ID", type: "text", placeholder: "root@pam!neto-auditor" },
+      { name: "proxmox_token_secret", label: "Token Secret", type: "password", placeholder: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" },
+      { name: "proxmox_verify_ssl", label: "Verify TLS Certificate", type: "checkbox" },
+    ],
+  },
+  {
+    key: "snmp_switch",
+    title: "Managed Switch (SNMP)",
+    desc: "Walks IF-MIB, BRIDGE-MIB & Q-BRIDGE-MIB to map physical switch ports to MACs.",
+    steps: [
+      "On your managed switch (Cisco / UniFi / Omada / MikroTik), enable <strong>SNMP v2c</strong> with a read-only community string.",
+      "Permit <code>UDP/161</code> traffic from NETO's IP to your switch management IP.",
+      "Enter the switch IP and community string below, then click <strong>Test Connection</strong>.",
+    ],
+    fields: [
+      { name: "snmp_host", label: "Switch IP / Hostname", type: "text", placeholder: "10.10.10.2" },
+      { name: "snmp_port", label: "SNMP Port", type: "number", placeholder: "161" },
+      { name: "snmp_community", label: "Community String", type: "password", placeholder: "public" },
+      { name: "snmp_version", label: "SNMP Version", type: "text", placeholder: "2c" },
+    ],
+  },
+  {
+    key: "unifi",
+    title: "UniFi Controller",
+    desc: "Polls APs and wireless station RSSI/SSID associations (stat/device & stat/sta).",
+    steps: [
+      "In UniFi Network, go to <strong>Settings &rarr; Admins &amp; Users</strong> and create a <strong>Local-Only Read-Only</strong> admin (no cloud MFA).",
+      "Use <code>https://&lt;ip&gt;:8443</code> for self-hosted controllers (or port <code>443</code> for UniFi OS consoles).",
+      "Enter URL, username, password, and site name (<code>default</code>) below.",
+    ],
+    fields: [
+      { name: "unifi_url", label: "Controller URL", type: "text", placeholder: "https://10.10.10.3:8443" },
+      { name: "unifi_username", label: "Local Read-Only Username", type: "text", placeholder: "neto-ro" },
+      { name: "unifi_password", label: "Password", type: "password", placeholder: "Password" },
+      { name: "unifi_site", label: "Site Name", type: "text", placeholder: "default" },
+      { name: "unifi_verify_ssl", label: "Verify TLS Certificate", type: "checkbox" },
+    ],
+  },
+  {
+    key: "reverse_proxy",
+    title: "Reverse Proxy & Tunnels",
+    desc: "Overlays friendly domains (Traefik, Nginx, Cloudflare Tunnel) onto service cards.",
+    steps: [
+      "For <strong>Traefik</strong>, enable its read-only HTTP API and enter <code>http://&lt;traefik-ip&gt;:8080</code>.",
+      "For <strong>Nginx</strong> or <strong>Cloudflare Tunnel</strong>, bind-mount the config path into <code>neto-app</code> and enter the container path.",
+    ],
+    fields: [
+      { name: "traefik_api_url", label: "Traefik API URL (optional)", type: "text", placeholder: "http://10.10.20.20:8080" },
+      { name: "nginx_config_dir", label: "Nginx Config Dir (optional)", type: "text", placeholder: "/etc/nginx/conf.d" },
+      { name: "cloudflare_tunnel_config", label: "Cloudflared config.yml Path (optional)", type: "text", placeholder: "/etc/cloudflared/config.yml" },
+    ],
+  },
+  {
+    key: "docker_host",
+    title: "Docker / Podman Hosts",
+    desc: "Lists running containers and published ports inside VM/server inspector drawers.",
+    steps: [
+      "Deploy a read-only Docker socket proxy (e.g. <code>tecnativa/docker-socket-proxy</code> with <code>CONTAINERS=1</code>) on your Docker host.",
+      "Provide a JSON array mapping each host's NETO hostname to its API URL.",
+    ],
+    fields: [
+      { name: "docker_hosts_json", label: "Docker Hosts JSON Array", type: "textarea", placeholder: '[{"node_hostname":"docker-host-vm","api_url":"http://10.10.20.21:2375"}]' },
+    ],
+  },
+  {
+    key: "alerts",
+    title: "Drift Webhook Alerts",
+    desc: "Pushes Discord, Slack, or ntfy notifications on MAC/IP conflicts, VLAN hops & rogue MACs.",
+    steps: [
+      "Create an incoming webhook URL in Discord, Slack, or your self-hosted ntfy server.",
+      "Paste the URL below, enable alerts, and click <strong>Test Connection</strong> to send a test message.",
+    ],
+    fields: [
+      { name: "webhook_url", label: "Webhook URL", type: "password", placeholder: "https://discord.com/api/webhooks/..." },
+    ],
+  },
+];
+
 function esc(s) {
   return String(s ?? "")
     .replace(/&/g, "&amp;")
@@ -439,124 +558,7 @@ export class FeatureModals {
     this.titleEl.textContent = "Collector Setup Wizard & Step-by-Step Guide";
     this.backdrop.classList.remove("hidden");
 
-    const CATALOG = [
-      {
-        key: "subnet_scanner",
-        title: "Subnet Scanner",
-        desc: "Zero-config TCP/ICMP host & rDNS scanner for any IPv4 subnet.",
-        steps: [
-          "Enter one or more comma-separated IPv4 CIDR subnets (e.g. <code>10.32.0.0/24</code> or <code>10.10.10.0/24, 10.10.20.0/24</code>).",
-          "Ensure your LXC/firewall allows TCP/ICMP probes from NETO to those subnets.",
-          "Enable below and click <strong>Save &amp; Scan Now</strong> to discover active devices immediately.",
-        ],
-        fields: [
-          { name: "subnet_scan_cidrs", label: "Subnets (comma-separated CIDRs)", type: "text", placeholder: "10.32.0.0/24, 10.10.20.0/24" },
-        ],
-      },
-      {
-        key: "opnsense",
-        title: "OPNsense",
-        desc: "Polls ARP table, DHCPv4 leases, and Unbound DNS overrides for MACs, OUIs & VLANs.",
-        steps: [
-          "In OPNsense Web UI, open <strong>System &rarr; Access &rarr; Groups</strong> and create a read-only group (e.g. <code>neto-ro</code>) with privileges: <code>Diagnostics: ARP Table</code>, <code>Services: DHCPv4: Leases</code>, and <code>Services: Unbound DNS</code>.",
-          "Open <strong>System &rarr; Access &rarr; Users</strong>, create user <code>neto</code>, add it to <code>neto-ro</code>, and click <strong>Create and download API key</strong>.",
-          "Paste your OPNsense URL, API Key, and API Secret below, then click <strong>Test Connection</strong>.",
-        ],
-        fields: [
-          { name: "opnsense_url", label: "OPNsense URL", type: "text", placeholder: "https://10.10.10.1" },
-          { name: "opnsense_api_key", label: "API Key", type: "text", placeholder: "OPNsense API key" },
-          { name: "opnsense_api_secret", label: "API Secret", type: "password", placeholder: "OPNsense API secret" },
-          { name: "opnsense_verify_ssl", label: "Verify TLS Certificate", type: "checkbox" },
-        ],
-      },
-      {
-        key: "proxmox",
-        title: "Proxmox VE",
-        desc: "Maps physical Proxmox hypervisors and attaches child QEMU VMs & LXC containers.",
-        steps: [
-          "In Proxmox UI, go to <strong>Datacenter &rarr; Permissions &rarr; API Tokens</strong> and click <strong>Add</strong>.",
-          "Select user <code>root@pam</code>, enter Token ID <code>neto-auditor</code>, and (if Privilege Separation is checked) grant <code>PVEAuditor</code> on path <code>/</code> under <strong>Permissions</strong>.",
-          "Enter your Proxmox URL (<code>https://ip:8006</code>), full Token ID (<code>root@pam!neto-auditor</code>), and Token Secret UUID below.",
-        ],
-        fields: [
-          { name: "proxmox_url", label: "Proxmox URL", type: "text", placeholder: "https://10.10.20.10:8006" },
-          { name: "proxmox_token_id", label: "Token ID", type: "text", placeholder: "root@pam!neto-auditor" },
-          { name: "proxmox_token_secret", label: "Token Secret", type: "password", placeholder: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" },
-          { name: "proxmox_verify_ssl", label: "Verify TLS Certificate", type: "checkbox" },
-        ],
-      },
-      {
-        key: "snmp_switch",
-        title: "Managed Switch (SNMP)",
-        desc: "Walks IF-MIB, BRIDGE-MIB & Q-BRIDGE-MIB to map physical switch ports to MACs.",
-        steps: [
-          "On your managed switch (Cisco / UniFi / Omada / MikroTik), enable <strong>SNMP v2c</strong> with a read-only community string.",
-          "Permit <code>UDP/161</code> traffic from NETO's IP to your switch management IP.",
-          "Enter the switch IP and community string below, then click <strong>Test Connection</strong>.",
-        ],
-        fields: [
-          { name: "snmp_host", label: "Switch IP / Hostname", type: "text", placeholder: "10.10.10.2" },
-          { name: "snmp_port", label: "SNMP Port", type: "number", placeholder: "161" },
-          { name: "snmp_community", label: "Community String", type: "password", placeholder: "public" },
-          { name: "snmp_version", label: "SNMP Version", type: "text", placeholder: "2c" },
-        ],
-      },
-      {
-        key: "unifi",
-        title: "UniFi Controller",
-        desc: "Polls APs and wireless station RSSI/SSID associations (stat/device & stat/sta).",
-        steps: [
-          "In UniFi Network, go to <strong>Settings &rarr; Admins &amp; Users</strong> and create a <strong>Local-Only Read-Only</strong> admin (no cloud MFA).",
-          "Use <code>https://&lt;ip&gt;:8443</code> for self-hosted controllers (or port <code>443</code> for UniFi OS consoles).",
-          "Enter URL, username, password, and site name (<code>default</code>) below.",
-        ],
-        fields: [
-          { name: "unifi_url", label: "Controller URL", type: "text", placeholder: "https://10.10.10.3:8443" },
-          { name: "unifi_username", label: "Local Read-Only Username", type: "text", placeholder: "neto-ro" },
-          { name: "unifi_password", label: "Password", type: "password", placeholder: "Password" },
-          { name: "unifi_site", label: "Site Name", type: "text", placeholder: "default" },
-          { name: "unifi_verify_ssl", label: "Verify TLS Certificate", type: "checkbox" },
-        ],
-      },
-      {
-        key: "reverse_proxy",
-        title: "Reverse Proxy & Tunnels",
-        desc: "Overlays friendly domains (Traefik, Nginx, Cloudflare Tunnel) onto service cards.",
-        steps: [
-          "For <strong>Traefik</strong>, enable its read-only HTTP API and enter <code>http://&lt;traefik-ip&gt;:8080</code>.",
-          "For <strong>Nginx</strong> or <strong>Cloudflare Tunnel</strong>, bind-mount the config path into <code>neto-app</code> and enter the container path.",
-        ],
-        fields: [
-          { name: "traefik_api_url", label: "Traefik API URL (optional)", type: "text", placeholder: "http://10.10.20.20:8080" },
-          { name: "nginx_config_dir", label: "Nginx Config Dir (optional)", type: "text", placeholder: "/etc/nginx/conf.d" },
-          { name: "cloudflare_tunnel_config", label: "Cloudflared config.yml Path (optional)", type: "text", placeholder: "/etc/cloudflared/config.yml" },
-        ],
-      },
-      {
-        key: "docker_host",
-        title: "Docker / Podman Hosts",
-        desc: "Lists running containers and published ports inside VM/server inspector drawers.",
-        steps: [
-          "Deploy a read-only Docker socket proxy (e.g. <code>tecnativa/docker-socket-proxy</code> with <code>CONTAINERS=1</code>) on your Docker host.",
-          "Provide a JSON array mapping each host's NETO hostname to its API URL.",
-        ],
-        fields: [
-          { name: "docker_hosts_json", label: "Docker Hosts JSON Array", type: "textarea", placeholder: '[{"node_hostname":"docker-host-vm","api_url":"http://10.10.20.21:2375"}]' },
-        ],
-      },
-      {
-        key: "alerts",
-        title: "Drift Webhook Alerts",
-        desc: "Pushes Discord, Slack, or ntfy notifications on MAC/IP conflicts, VLAN hops & rogue MACs.",
-        steps: [
-          "Create an incoming webhook URL in Discord, Slack, or your self-hosted ntfy server.",
-          "Paste the URL below, enable alerts, and click <strong>Test Connection</strong> to send a test message.",
-        ],
-        fields: [
-          { name: "webhook_url", label: "Webhook URL", type: "password", placeholder: "https://discord.com/api/webhooks/..." },
-        ],
-      },
-    ];
+    const CATALOG = COLLECTOR_CATALOG;
 
     let activeKey = "subnet_scanner";
     let testFeedback = null;
@@ -738,5 +740,200 @@ export class FeatureModals {
     };
 
     await render();
+  }
+
+  // 7. Full-Screen First-Run Onboarding Setup Page
+  async openOnboarding(onComplete) {
+    const overlay = document.getElementById("onboarding-overlay");
+    const bodyEl = document.getElementById("onboarding-body");
+    const skipTop = document.getElementById("onboard-skip-top");
+    overlay.classList.remove("hidden");
+
+    const draftState = {};
+    let existingConfigs = {};
+    try {
+      existingConfigs = await api.getCollectorConfigs();
+    } catch {
+      existingConfigs = {};
+    }
+
+    for (const spec of COLLECTOR_CATALOG) {
+      const entry = existingConfigs[spec.key] || { enabled: false, config: {} };
+      draftState[spec.key] = {
+        enabled: Boolean(entry.enabled),
+        config: { ...(entry.config || {}) },
+      };
+    }
+
+    let activeKey = "subnet_scanner";
+    let testFeedback = null;
+
+    const persistCurrentForm = () => {
+      const form = bodyEl.querySelector("#onboard-form");
+      if (!form) return;
+      const spec = COLLECTOR_CATALOG.find((c) => c.key === activeKey);
+      if (!spec) return;
+      const enabled = form.querySelector('[name="__enabled"]').checked;
+      const cfg = {};
+      for (const f of spec.fields) {
+        const el = form.querySelector(`[name="${f.name}"]`);
+        if (!el) continue;
+        if (f.type === "checkbox") cfg[f.name] = el.checked;
+        else if (f.type === "number") cfg[f.name] = Number(el.value || 161);
+        else cfg[f.name] = el.value.trim();
+      }
+      draftState[spec.key] = { enabled, config: cfg };
+    };
+
+    const finish = async (payload, msg) => {
+      try {
+        const res = await api.completeSetup(payload);
+        overlay.classList.add("hidden");
+        onComplete(res, msg);
+      } catch (err) {
+        testFeedback = { ok: false, summary: err.message };
+        render();
+      }
+    };
+
+    skipTop.onclick = () =>
+      finish({ collectors: [], run_scan: false, load_demo: false }, "Skipped initial setup");
+
+    const render = () => {
+      const spec = COLLECTOR_CATALOG.find((c) => c.key === activeKey) || COLLECTOR_CATALOG[0];
+      const state = draftState[spec.key];
+
+      const navHtml = COLLECTOR_CATALOG.map((item) => {
+        const isOn = draftState[item.key]?.enabled;
+        return `<button type="button" class="wizard-nav-item ${
+          item.key === activeKey ? "active" : ""
+        }" data-ob-tab="${item.key}">
+          <span>${esc(item.title)}</span>
+          <span class="tls-badge ${isOn ? "ok" : "warn"}">${isOn ? "ON" : "OFF"}</span>
+        </button>`;
+      }).join("");
+
+      const stepsHtml = spec.steps.map((s) => `<li>${s}</li>`).join("");
+      const fieldsHtml = spec.fields
+        .map((f) => {
+          const val = state.config[f.name];
+          if (f.type === "checkbox") {
+            return `<label class="check-row"><input type="checkbox" name="${f.name}" ${
+              val ? "checked" : ""
+            } /> ${esc(f.label)}</label>`;
+          }
+          if (f.type === "textarea") {
+            return `<div class="form-field">
+              <label>${esc(f.label)}</label>
+              <textarea class="form-textarea mono" rows="3" name="${f.name}" placeholder="${esc(
+                f.placeholder || ""
+              )}">${esc(val ?? "")}</textarea>
+            </div>`;
+          }
+          return `<div class="form-field">
+            <label>${esc(f.label)}</label>
+            <input class="form-input ${f.type !== "password" ? "mono" : ""}" type="${
+              f.type
+            }" name="${f.name}" value="${esc(val ?? "")}" placeholder="${esc(
+              f.placeholder || ""
+            )}" autocomplete="off" />
+          </div>`;
+        })
+        .join("");
+
+      const testBox = testFeedback
+        ? `<div class="test-result-box ${testFeedback.ok ? "ok" : "err"}">${esc(
+            testFeedback.summary
+          )}</div>`
+        : "";
+
+      bodyEl.innerHTML = `
+        <div class="svc-meta">
+          Enable one or more collectors below (for example, enter your LAN subnet like <span class="mono">10.32.0.0/24</span> in <strong>Subnet Scanner</strong> and/or add your OPNsense, Proxmox, SNMP, or UniFi credentials). You can change these anytime via the <strong>Setup</strong> button.
+        </div>
+        <div class="wizard-layout">
+          <div class="wizard-nav">${navHtml}</div>
+          <div class="wizard-content">
+            <div class="guide-box">
+              <h4>${esc(spec.title)} — Step-by-Step Setup</h4>
+              <div class="svc-meta" style="margin-bottom:6px;">${esc(spec.desc)}</div>
+              <ol class="guide-steps">${stepsHtml}</ol>
+            </div>
+            <form id="onboard-form" style="display:flex;flex-direction:column;gap:9px;">
+              <label class="check-row" style="font-weight:600;">
+                <input type="checkbox" name="__enabled" ${state.enabled ? "checked" : ""} />
+                Enable ${esc(spec.title)}
+              </label>
+              ${fieldsHtml}
+              ${testBox}
+              <div style="display:flex;justify-content:flex-start;">
+                <button type="button" id="ob-test-btn" class="btn btn-secondary">Test Connection</button>
+              </div>
+            </form>
+          </div>
+        </div>
+        <div class="onboarding-footer">
+          <button type="button" id="ob-demo-btn" class="btn btn-secondary">Load 5-VLAN Demo Instead</button>
+          <button type="button" id="ob-start-btn" class="btn btn-primary" style="padding:8px 16px;font-size:13px;">
+            Save &amp; Start Scanning &rarr;
+          </button>
+        </div>
+      `;
+
+      bodyEl.querySelectorAll("[data-ob-tab]").forEach((btn) => {
+        btn.onclick = () => {
+          persistCurrentForm();
+          activeKey = btn.dataset.obTab;
+          testFeedback = null;
+          render();
+        };
+      });
+
+      bodyEl.querySelector("#onboard-form [name='__enabled']").onchange = () => {
+        persistCurrentForm();
+        render();
+      };
+
+      bodyEl.querySelector("#ob-test-btn").onclick = async () => {
+        persistCurrentForm();
+        const btn = bodyEl.querySelector("#ob-test-btn");
+        btn.disabled = true;
+        btn.textContent = "Testing...";
+        try {
+          testFeedback = await api.testCollector(spec.key, draftState[spec.key]);
+        } catch (err) {
+          testFeedback = { ok: false, summary: err.message };
+        }
+        render();
+      };
+
+      bodyEl.querySelector("#ob-demo-btn").onclick = async () => {
+        const btn = bodyEl.querySelector("#ob-demo-btn");
+        btn.disabled = true;
+        btn.textContent = "Loading Demo...";
+        await finish(
+          { collectors: [], run_scan: false, load_demo: true },
+          "Loaded 5-VLAN homelab demo topology"
+        );
+      };
+
+      bodyEl.querySelector("#ob-start-btn").onclick = async () => {
+        persistCurrentForm();
+        const btn = bodyEl.querySelector("#ob-start-btn");
+        btn.disabled = true;
+        btn.textContent = "Saving & Scanning Network...";
+        const collectors = Object.entries(draftState).map(([name, val]) => ({
+          name,
+          enabled: val.enabled,
+          config: val.config,
+        }));
+        await finish(
+          { collectors, run_scan: true, load_demo: false },
+          "Setup complete"
+        );
+      };
+    };
+
+    render();
   }
 }

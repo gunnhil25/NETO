@@ -350,3 +350,61 @@ async def test_collector_config_db_persistence_and_test_endpoint(
     t_body = test_res.json()
     assert t_body["ok"] is True
     assert t_body["nodes_found"] == 1
+
+
+@pytest.mark.asyncio
+async def test_first_run_setup_flow(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fresh DB starts with setup_completed = false
+    st0 = (await client.get("/api/setup/status")).json()
+    assert st0["setup_completed"] is False
+
+    from app.collectors.latency_prober import LatencyProber
+    from app.collectors.service_prober import AsyncServiceProber
+    from app.collectors.subnet_scanner import SubnetScannerCollector
+
+    async def fake_tcp(self, ip: str, port: int, timeout: float = 0.35) -> bool:
+        return ip == "10.32.0.1" and port == 443
+
+    async def fake_ping(self, ip: str) -> bool:
+        return False
+
+    async def fake_rdns(self, ip: str):
+        return "router.lan" if ip == "10.32.0.1" else None
+
+    async def fake_probe(self):
+        return DiscoveryResult(source="service_prober")
+
+    async def fake_lat(self, db):
+        return 0
+
+    monkeypatch.setattr(SubnetScannerCollector, "_tcp_check", fake_tcp)
+    monkeypatch.setattr(SubnetScannerCollector, "_ping_check", fake_ping)
+    monkeypatch.setattr(SubnetScannerCollector, "_reverse_dns", fake_rdns)
+    monkeypatch.setattr(AsyncServiceProber, "collect", fake_probe)
+    monkeypatch.setattr(LatencyProber, "probe_core_links", fake_lat)
+
+    comp = await client.post(
+        "/api/setup/complete",
+        json={
+            "collectors": [
+                {
+                    "name": "subnet_scanner",
+                    "enabled": True,
+                    "config": {"subnet_scan_cidrs": "10.32.0.0/29"},
+                }
+            ],
+            "run_scan": True,
+            "load_demo": False,
+        },
+    )
+    assert comp.status_code == 200
+    body = comp.json()
+    assert body["status"] == "ok"
+    assert body["scan_summary"]["nodes_upserted"] == 1
+
+    st1 = (await client.get("/api/setup/status")).json()
+    assert st1["setup_completed"] is True
+    assert st1["has_nodes"] is True
+    assert "subnet_scanner" in st1["enabled_collectors"]

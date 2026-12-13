@@ -323,4 +323,30 @@ document.getElementById("btn-discovery").addEventListener("click", async () => {
   }
 });
 
-loadTopology().then(() => canvas.fit());
+async function boot() {
+  try {
+    const setup = await api.getSetupStatus();
+    if (!setup.setup_completed) {
+      await loadTopology();
+      features.openOnboarding(async (res, msg) => {
+        const sum = res?.scan_summary;
+        if (sum && sum.nodes_upserted !== undefined) {
+          showToast(
+            `${msg} — discovered ${sum.nodes_upserted} node(s), ${sum.services_upserted || 0} service(s)`
+          );
+        } else {
+          showToast(msg || "Setup complete");
+        }
+        await loadTopology();
+        canvas.fit();
+      });
+      return;
+    }
+  } catch {
+    // Fall through to standard topology load
+  }
+  await loadTopology();
+  canvas.fit();
+}
+
+boot();

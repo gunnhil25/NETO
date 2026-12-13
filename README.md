@@ -19,19 +19,15 @@ NETO is a self-hosted web application that discovers, maps, and visualizes a mul
 
 > **Proxmox LXC Prerequisite:** Create an unprivileged Ubuntu 24.04 / Debian 12 LXC with **Nesting** enabled (`Options → Features → nesting=1`) and Docker + Docker Compose installed.
 
-1. Clone the repository and create your `.env` file:
+1. Clone and start NETO (no `.env` edits required):
    ```bash
    git clone https://github.com/gunnhil25/NETO.git
    cd NETO
-   cp .env.example .env
+   docker compose pull && docker compose up -d
    ```
-2. Edit `.env` and set `POSTGRES_PASSWORD`.
-3. Pull the prebuilt image and start NETO:
-   ```bash
-   docker compose pull
-   docker compose up -d
-   ```
-4. Open `http://<server-ip>:8000` in your browser and click **Setup** in the top bar to configure your collectors (or click **Demo** to explore a 5-VLAN homelab topology, and **Clear** to reset it).
+2. Open `http://<server-ip>:8000` in your browser. On first launch, NETO opens a guided **Setup Page** where you can enter your Subnet CIDRs, OPNsense / Proxmox / SNMP / UniFi credentials, test connections, and click **Save & Start Scanning** directly into the dashboard (or load the 5-VLAN demo).
+
+*(Optional)* If you want to customize `POSTGRES_PASSWORD` or `APP_PORT`, copy `.env.example` to `.env` before starting (`cp .env.example .env`).
 
 ### Updating
 ```bash

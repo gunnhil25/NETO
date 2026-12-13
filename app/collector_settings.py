@@ -7,7 +7,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
-from app.models import CollectorConfig
+from app.models import CollectorConfig, Node
+
+APP_SETUP_KEY = "__app_setup__"
 
 SECRET_FIELDS: set[str] = {
     "opnsense_api_secret",
@@ -216,3 +218,45 @@ def build_draft_settings(
                     continue
                 updates[f] = val
     return effective.model_copy(update=updates)
+
+
+async def get_setup_status(db: AsyncSession) -> dict[str, Any]:
+    setup_res = await db.execute(
+        select(CollectorConfig).where(CollectorConfig.collector_name == APP_SETUP_KEY)
+    )
+    setup_row = setup_res.scalar_one_or_none()
+    nodes_res = await db.execute(select(Node.id).limit(1))
+    has_nodes = nodes_res.scalar_one_or_none() is not None
+
+    configs = await get_masked_collector_configs(db)
+    enabled_collectors = [
+        name for name, entry in configs.items() if entry.get("enabled")
+    ]
+    completed = bool((setup_row and setup_row.enabled) or has_nodes or enabled_collectors)
+    return {
+        "setup_completed": completed,
+        "has_nodes": has_nodes,
+        "enabled_collectors": enabled_collectors,
+    }
+
+
+async def mark_setup_completed(db: AsyncSession) -> None:
+    res = await db.execute(
+        select(CollectorConfig).where(CollectorConfig.collector_name == APP_SETUP_KEY)
+    )
+    row = res.scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+    if row is None:
+        db.add(
+            CollectorConfig(
+                collector_name=APP_SETUP_KEY,
+                enabled=True,
+                config_json={"completed": True},
+                updated_at=now,
+            )
+        )
+    else:
+        row.enabled = True
+        row.config_json = {"completed": True}
+        row.updated_at = now
+    await db.commit()

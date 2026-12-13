@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.collector_settings import (
     COLLECTOR_FIELD_MAP,
     get_masked_collector_configs,
+    get_setup_status,
+    mark_setup_completed,
     save_collector_config,
 )
 from app.database import get_db
@@ -32,6 +34,43 @@ class CollectorConfigUpdateRequest(BaseModel):
 class CollectorTestRequest(BaseModel):
     enabled: Optional[bool] = None
     config: Optional[dict[str, Any]] = None
+
+
+class SetupCollectorItem(BaseModel):
+    name: str
+    enabled: bool = False
+    config: dict[str, Any] = {}
+
+
+class SetupCompleteRequest(BaseModel):
+    collectors: list[SetupCollectorItem] = []
+    run_scan: bool = True
+    load_demo: bool = False
+
+
+@router.get("/setup/status")
+async def setup_status(db: AsyncSession = Depends(get_db)) -> dict:
+    return await get_setup_status(db)
+
+
+@router.post("/setup/complete")
+async def complete_setup(
+    payload: SetupCompleteRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    for item in payload.collectors:
+        if item.name in COLLECTOR_FIELD_MAP:
+            await save_collector_config(db, item.name, item.enabled, item.config)
+
+    await mark_setup_completed(db)
+
+    scan_summary: Optional[dict] = None
+    if payload.load_demo:
+        scan_summary = await seed_demo_data(db, reset=True)
+    elif payload.run_scan:
+        scan_summary = await run_discovery_cycle(db)
+
+    return {"status": "ok", "scan_summary": scan_summary}
 
 
 @router.get("/discovery/status")

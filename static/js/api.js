@@ -55,6 +55,14 @@ export const api = {
   ackAllEvents: () =>
     request("/api/events/acknowledge-all", { method: "POST" }),
 
+  getSetupStatus: () => request("/api/setup/status"),
+
+  completeSetup: (payload) =>
+    request("/api/setup/complete", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   getDiscoveryStatus: () => request("/api/discovery/status"),
 
   getCollectorConfigs: () => request("/api/collectors/config"),
