@@ -562,10 +562,19 @@ export class FeatureModals {
     let testFeedback = null;
 
     const render = async () => {
-      const [status, configs] = await Promise.all([
-        api.getDiscoveryStatus(),
-        api.getCollectorConfigs(),
-      ]);
+      this.bodyEl.innerHTML = `<div class="svc-meta">Loading collector settings...</div>`;
+      let status, configs;
+      try {
+        [status, configs] = await Promise.all([
+          api.getDiscoveryStatus(),
+          api.getCollectorConfigs(),
+        ]);
+      } catch (err) {
+        this.bodyEl.innerHTML = `<div class="test-result-box err"><strong>Failed to load collector settings:</strong> ${esc(
+          err.message
+        )}</div>`;
+        return;
+      }
 
       const navHtml = CATALOG.map((item) => {
         const isOn = configs[item.key]?.enabled;
