@@ -263,11 +263,16 @@ export class FeatureModals {
         return;
       }
 
-      this.bodyEl.innerHTML = devices
-        .map((n) => {
-          const macs = (n.interfaces || [])
-            .map((i) => `${i.mac_address}${i.is_randomized_mac ? " (LAA/Random)" : ""}`)
-            .join(", ");
+      this.bodyEl.innerHTML =
+        `<div style="display:flex;justify-content:space-between;align-items:center;">
+          <span class="svc-meta">${devices.length} device(s) in triage</span>
+          <button id="btn-trust-all-hw" class="btn btn-primary">Trust All Hardware MACs</button>
+        </div>` +
+        devices
+          .map((n) => {
+            const macs = (n.interfaces || [])
+              .map((i) => `${i.mac_address}${i.is_randomized_mac ? " (LAA/Random)" : ""}`)
+              .join(", ");
           const ips = (n.interfaces || [])
             .flatMap((i) => i.ip_addresses || [])
             .map((ip) => ip.ip_address)
@@ -291,6 +296,16 @@ export class FeatureModals {
           </div>`;
         })
         .join("");
+
+      const trustAllBtn = this.bodyEl.querySelector("#btn-trust-all-hw");
+      if (trustAllBtn) {
+        trustAllBtn.onclick = async () => {
+          const res = await api.trustAllHardware();
+          this.cb.onToast(`Trusted ${res.trusted || 0} hardware device(s)`);
+          await this.cb.onRefresh();
+          await render();
+        };
+      }
 
       this.bodyEl.querySelectorAll("[data-trust-id]").forEach((btn) => {
         btn.onclick = async () => {

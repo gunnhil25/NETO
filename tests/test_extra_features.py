@@ -408,3 +408,103 @@ async def test_first_run_setup_flow(
     assert st1["setup_completed"] is True
     assert st1["has_nodes"] is True
     assert "subnet_scanner" in st1["enabled_collectors"]
+
+
+@pytest.mark.asyncio
+async def test_proxmox_opnsense_merge_and_trust_all(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    from app.collectors.base import DiscoveredLink
+
+    # 1. Proxmox discovers pve + lxc neto (with MAC BC:24:11:10:20:30)
+    pve_res = DiscoveryResult(
+        source="proxmox",
+        nodes=[
+            DiscoveredNode(
+                hostname="pve",
+                node_type="hypervisor",
+                os_guess="Proxmox VE",
+                interfaces=[
+                    DiscoveredInterface(
+                        mac_address="",
+                        ip_addresses=[DiscoveredIP(ip_address="10.32.0.199")],
+                    )
+                ],
+            ),
+            DiscoveredNode(
+                hostname="neto",
+                node_type="lxc",
+                parent_hostname="pve",
+                os_guess="Debian Linux (LXC 110)",
+                interfaces=[
+                    DiscoveredInterface(
+                        mac_address="BC:24:11:10:20:30",
+                        ip_addresses=[DiscoveredIP(ip_address="10.32.0.110")],
+                    )
+                ],
+            ),
+        ],
+        links=[
+            DiscoveredLink(
+                source_hostname="pve",
+                target_hostname="neto",
+                link_type="virtual_bridge",
+                port_label="vmbr0",
+            )
+        ],
+    )
+    await reconcile_result(db_session, pve_res, datetime.now(timezone.utc))
+
+    # 2. OPNsense discovers ARP for neto (unknown hostname) + unknown desktop client
+    opn_res = DiscoveryResult(
+        source="opnsense",
+        nodes=[
+            DiscoveredNode(
+                hostname="host-10-32-0-110",
+                node_type="client",
+                interfaces=[
+                    DiscoveredInterface(
+                        mac_address="BC:24:11:10:20:30",
+                        ip_addresses=[DiscoveredIP(ip_address="10.32.0.110", vlan_tag=32)],
+                    )
+                ],
+            ),
+            DiscoveredNode(
+                hostname="host-10-32-0-50",
+                node_type="client",
+                vendor_oui="ASUSTek Computer",
+                interfaces=[
+                    DiscoveredInterface(
+                        mac_address="18:31:BF:77:88:01",
+                        ip_addresses=[DiscoveredIP(ip_address="10.32.0.50", vlan_tag=32)],
+                    )
+                ],
+            ),
+        ],
+        links=[
+            DiscoveredLink(source_hostname="opnsense", target_mac="BC:24:11:10:20:30", link_type="ethernet"),
+            DiscoveredLink(source_hostname="opnsense", target_mac="18:31:BF:77:88:01", link_type="ethernet"),
+        ],
+    )
+    await reconcile_result(db_session, opn_res, datetime.now(timezone.utc))
+    await db_session.commit()
+
+    topo = (await client.get("/api/topology")).json()
+    hosts = {n["hostname"]: n for n in topo["nodes"]}
+    # No duplicate node for neto, and opnsense router was auto-created
+    assert "host-10-32-0-110" not in hosts
+    assert "neto" in hosts and hosts["neto"]["node_type"] == "lxc"
+    assert "opnsense" in hosts and hosts["opnsense"]["node_type"] == "router"
+
+    # Redundant opnsense -> neto link skipped because neto has parent_node_id=pve
+    opn_id = hosts["opnsense"]["id"]
+    neto_id = hosts["neto"]["id"]
+    assert not any(
+        l["source_node_id"] == opn_id and l["target_node_id"] == neto_id
+        for l in topo["links"]
+    )
+
+    # Trust-all hardware MACs marks host-10-32-0-50 trusted
+    ta = await client.post("/api/triage/trust-all")
+    assert ta.status_code == 200
+    assert ta.json()["trusted"] == 1

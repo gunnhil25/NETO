@@ -101,6 +101,8 @@ export const api = {
 
   getTriage: () => request("/api/triage"),
 
+  trustAllHardware: () => request("/api/triage/trust-all", { method: "POST" }),
+
   setNodeTrust: (nodeId, trustStatus) =>
     request(`/api/nodes/${nodeId}/trust`, {
       method: "PATCH",

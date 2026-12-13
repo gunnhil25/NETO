@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import logging
 import re
+import socket
 from typing import Any, Optional
 
 import httpx
@@ -10,7 +13,9 @@ from app.collectors.base import (
     BaseCollector,
     DiscoveredInterface,
     DiscoveredIP,
+    DiscoveredLink,
     DiscoveredNode,
+    DiscoveredVlan,
     DiscoveryResult,
     lookup_oui,
     normalize_mac,
@@ -20,6 +25,7 @@ from app.config import Settings, get_settings
 logger = logging.getLogger(__name__)
 
 VLAN_IFACE_RE = re.compile(r"(?:vlan|\.)(\d{1,4})$", re.IGNORECASE)
+VLAN_COLORS = ["#38bdf8", "#34d399", "#a78bfa", "#fbbf24", "#f472b6", "#fb7185"]
 
 
 def _infer_vlan_tag(intf: str | None, ip: str) -> Optional[int]:
@@ -28,11 +34,40 @@ def _infer_vlan_tag(intf: str | None, ip: str) -> Optional[int]:
         if m:
             return int(m.group(1))
     parts = ip.split(".")
-    if len(parts) == 4 and parts[0] == "10" and parts[1] == "10" and parts[2].isdigit():
+    if len(parts) == 4 and parts[2].isdigit():
         octet = int(parts[2])
         if 1 <= octet <= 4094:
             return octet
     return None
+
+
+def _guess_node_type_from_hints(hostname: str, vendor: Optional[str]) -> str:
+    h = hostname.lower()
+    v = (vendor or "").lower()
+    if any(k in h for k in ("proxmox", "pve", "esxi", "xcp")):
+        return "hypervisor"
+    if any(k in h for k in ("opnsense", "pfsense", "router", "gateway")):
+        return "router"
+    if "ubiquiti" in v:
+        if any(k in h for k in ("sw", "usw", "switch")):
+            return "switch"
+        if any(k in h for k in ("ap", "u6", "u7", "uap", "nano", "lite", "pro")):
+            return "ap"
+    if any(k in h for k in ("switch", "usw")):
+        return "switch"
+    if any(k in v for k in ("synology", "qnap", "super micro")) or any(
+        k in h for k in ("truenas", "nas", "synology", "unraid", "plex", "jellyfin")
+    ):
+        return "server"
+    if any(k in v for k in ("espressif", "shelly", "reolink", "philips")) or any(
+        k in h for k in ("esp", "shelly", "cam", "thermostat", "plug", "sensor")
+    ):
+        return "iot"
+    if "proxmox" in v:
+        return "lxc"
+    if "qemu" in v or "vmware" in v or "hyper-v" in v:
+        return "vm"
+    return "client"
 
 
 class OPNsenseCollector(BaseCollector):
@@ -61,6 +96,22 @@ class OPNsenseCollector(BaseCollector):
             verify=self.settings.opnsense_verify_ssl,
             timeout=10.0,
         )
+
+    async def _reverse_dns(self, ip: str) -> Optional[str]:
+        if self._client is not None:
+            return None
+
+        def _lookup() -> Optional[str]:
+            try:
+                host, _, _ = socket.gethostbyaddr(ip)
+                return host
+            except Exception:
+                return None
+
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(_lookup), timeout=0.4)
+        except Exception:
+            return None
 
     async def collect(self) -> DiscoveryResult:
         result = DiscoveryResult(source=self.name)
@@ -136,7 +187,12 @@ class OPNsenseCollector(BaseCollector):
                     dns_by_ip[str(ip_val).strip()] = fqdn
 
             nodes_by_mac: dict[str, DiscoveredNode] = {}
-            entries = arp_entries if isinstance(arp_entries, list) else (arp_entries or {}).get("arp", [])
+            seen_subnets: dict[str, int] = {}
+            entries = (
+                arp_entries
+                if isinstance(arp_entries, list)
+                else (arp_entries or {}).get("arp", [])
+            )
 
             for entry in entries:
                 raw_mac = entry.get("mac")
@@ -148,26 +204,45 @@ class OPNsenseCollector(BaseCollector):
                 lease = dhcp_by_mac.get(mac, {})
                 dns_name = dns_by_ip.get(ip)
 
+                raw_arp_host = (entry.get("hostname") or "").strip()
+                if raw_arp_host in ("?", "(incomplete)"):
+                    raw_arp_host = ""
+
                 hostname = (
-                    (entry.get("hostname") or "").strip()
+                    raw_arp_host
                     or (lease.get("hostname") or "").strip()
                     or (dns_name.split(".")[0] if dns_name else "")
-                    or f"host-{ip.replace('.', '-')}"
                 )
-                if hostname in ("?", "(incomplete)"):
-                    hostname = (
-                        (lease.get("hostname") or "").strip()
-                        or (dns_name.split(".")[0] if dns_name else "")
-                        or f"host-{ip.replace('.', '-')}"
-                    )
+                if not hostname:
+                    rdns = await self._reverse_dns(ip)
+                    if rdns:
+                        dns_name = dns_name or rdns
+                        hostname = rdns.split(".")[0]
+                    else:
+                        hostname = f"host-{ip.replace('.', '-')}"
 
-                is_reserved = str(lease.get("is_reserved", "")).lower() in ("1", "true", "yes")
+                is_reserved = str(lease.get("is_reserved", "")).lower() in (
+                    "1",
+                    "true",
+                    "yes",
+                )
                 if mac in static_macs or is_reserved or not lease:
                     alloc = "static"
                 else:
                     alloc = "dhcp"
+
                 vlan_tag = _infer_vlan_tag(intf, ip)
                 vendor = entry.get("manufacturer") or lookup_oui(mac)
+                node_type = _guess_node_type_from_hints(hostname, vendor)
+
+                # Track /24 subnet for VLAN auto-discovery
+                try:
+                    net = ipaddress.ip_network(f"{ip}/24", strict=False)
+                    cidr_str = str(net)
+                    if cidr_str not in seen_subnets and vlan_tag is not None:
+                        seen_subnets[cidr_str] = vlan_tag
+                except ValueError:
+                    pass
 
                 node = nodes_by_mac.get(mac)
                 if node is None:
@@ -185,13 +260,21 @@ class OPNsenseCollector(BaseCollector):
                     )
                     node = DiscoveredNode(
                         hostname=hostname,
-                        node_type="client",
+                        node_type=node_type,
                         vendor_oui=vendor,
                         is_online=True,
                         status="online",
                         interfaces=[iface],
                     )
                     nodes_by_mac[mac] = node
+                    result.links.append(
+                        DiscoveredLink(
+                            source_hostname="opnsense",
+                            target_mac=mac,
+                            link_type="ethernet",
+                            port_label=intf or "lan",
+                        )
+                    )
                 else:
                     existing_ips = {i.ip_address for i in node.interfaces[0].ip_addresses}
                     if ip not in existing_ips:
@@ -203,6 +286,19 @@ class OPNsenseCollector(BaseCollector):
                                 dns_name=dns_name,
                             )
                         )
+
+            for idx, (cidr_str, tag) in enumerate(seen_subnets.items()):
+                net = ipaddress.ip_network(cidr_str, strict=False)
+                gw_ip = str(ipaddress.IPv4Address(int(net.network_address) + 1))
+                result.vlans.append(
+                    DiscoveredVlan(
+                        vlan_tag=tag,
+                        name=f"VLAN {tag}",
+                        cidr=cidr_str,
+                        gateway_ip=gw_ip,
+                        color_hex=VLAN_COLORS[idx % len(VLAN_COLORS)],
+                    )
+                )
 
             result.nodes = list(nodes_by_mac.values())
         except Exception as exc:

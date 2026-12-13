@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -129,8 +130,8 @@ async def run_discovery_cycle(
     now = datetime.now(timezone.utc)
 
     collectors = [
-        OPNsenseCollector(settings),
         ProxmoxCollector(settings),
+        OPNsenseCollector(settings),
         SnmpSwitchCollector(settings),
         UniFiCollector(settings),
         ReverseProxyCollector(settings),
@@ -300,17 +301,41 @@ async def reconcile_result(
     node_by_id = {n.id: n for n in nodes_res.scalars().all()}
     node_by_hostname = {n.hostname.lower(): n for n in node_by_id.values()}
 
-    # Index static IP -> MAC for collision detection
+    # Index static IP -> MAC and IP -> node_id for merge & collision detection
     static_ip_owner: dict[str, tuple[str, int]] = {}
+    ip_to_node_id: dict[str, int] = {}
     for ifc in iface_by_mac.values():
         for ip_obj in ifc.ip_addresses:
+            ip_str = str(ip_obj.ip_address)
+            ip_to_node_id[ip_str] = ifc.node_id
             if ip_obj.allocation_type == "static":
-                static_ip_owner[str(ip_obj.ip_address)] = (
+                static_ip_owner[ip_str] = (
                     normalize_mac(ifc.mac_address),
                     ifc.node_id,
                 )
 
     events: list[Event] = []
+    # Auto-create OPNsense router node if OPNsense discovery ran
+    if res.source == "opnsense" and "opnsense" not in node_by_hostname and res.nodes:
+        gw_node = Node(
+            hostname="opnsense",
+            custom_label="OPNsense Gateway",
+            node_type="router",
+            vendor_oui="OPNsense",
+            os_guess="OPNsense (FreeBSD)",
+            canvas_x=540.0,
+            canvas_y=90.0,
+            is_online=True,
+            status="online",
+            trust_status="trusted",
+            first_seen=now,
+            last_seen=now,
+        )
+        db.add(gw_node)
+        await db.flush()
+        node_by_id[gw_node.id] = gw_node
+        node_by_hostname["opnsense"] = gw_node
+
     nodes_count = 0
     for dnode in res.nodes:
         node = await _upsert_node(
@@ -318,6 +343,7 @@ async def reconcile_result(
             dnode,
             now,
             iface_by_mac,
+            ip_to_node_id,
             node_by_id,
             node_by_hostname,
             vlan_by_tag,
@@ -337,7 +363,7 @@ async def reconcile_result(
 
     links_count = 0
     for dlink in res.links:
-        if await _upsert_link(db, dlink, now, iface_by_mac, node_by_hostname):
+        if await _upsert_link(db, dlink, now, iface_by_mac, node_by_hostname, node_by_id):
             links_count += 1
 
     # Reconcile containers
@@ -419,11 +445,48 @@ async def reconcile_result(
     return nodes_count, links_count, events
 
 
+def _tier_coordinates(node_type: str, node_by_id: dict[int, Node]) -> tuple[float, float]:
+    tier_y = {
+        "router": 90.0,
+        "switch": 270.0,
+        "ap": 270.0,
+        "hypervisor": 270.0,
+        "server": 270.0,
+        "vm": 470.0,
+        "lxc": 470.0,
+        "client": 650.0,
+        "iot": 650.0,
+    }.get(node_type, 650.0)
+    same_tier = sum(1 for n in node_by_id.values() if abs(n.canvas_y - tier_y) < 50.0)
+    col = same_tier % 6
+    row_offset = (same_tier // 6) * 115.0
+    return 180.0 + col * 230.0, tier_y + row_offset
+
+
+def _match_vlan_for_ip(
+    ip_str: str, vlan_tag: Optional[int], vlan_by_tag: dict[int, Vlan]
+) -> Optional[int]:
+    if vlan_tag is not None and vlan_tag in vlan_by_tag:
+        return vlan_by_tag[vlan_tag].id
+    try:
+        ip_addr = ipaddress.ip_address(ip_str)
+        for v in vlan_by_tag.values():
+            try:
+                if ip_addr in ipaddress.ip_network(v.cidr, strict=False):
+                    return v.id
+            except ValueError:
+                continue
+    except ValueError:
+        pass
+    return None
+
+
 async def _upsert_node(
     db: AsyncSession,
     dnode: DiscoveredNode,
     now: datetime,
     iface_by_mac: dict[str, Interface],
+    ip_to_node_id: dict[str, int],
     node_by_id: dict[int, Node],
     node_by_hostname: dict[str, Node],
     vlan_by_tag: dict[int, Vlan],
@@ -432,23 +495,32 @@ async def _upsert_node(
 ) -> Node:
     node: Optional[Node] = None
     for diface in dnode.interfaces:
-        mac = normalize_mac(diface.mac_address)
-        if mac in iface_by_mac:
-            node = node_by_id.get(iface_by_mac[mac].node_id)
+        if diface.mac_address:
+            mac = normalize_mac(diface.mac_address)
+            if mac in iface_by_mac:
+                node = node_by_id.get(iface_by_mac[mac].node_id)
+                break
+        for dip in diface.ip_addresses:
+            if dip.ip_address in ip_to_node_id:
+                node = node_by_id.get(ip_to_node_id[dip.ip_address])
+                break
+        if node is not None:
             break
 
     if node is None:
         node = node_by_hostname.get(dnode.hostname.lower())
 
-    any_randomized = any(
-        is_locally_administered_mac(i.mac_address) for i in dnode.interfaces
-    )
+    real_macs = [i.mac_address for i in dnode.interfaces if i.mac_address]
+    any_randomized = any(is_locally_administered_mac(m) for m in real_macs)
 
     if node is None:
-        idx = len(node_by_id)
-        canvas_x = 180.0 + (idx % 5) * 240.0
-        canvas_y = 140.0 + (idx // 5) * 140.0
-        trust = "ephemeral" if any_randomized else "unknown"
+        canvas_x, canvas_y = _tier_coordinates(dnode.node_type, node_by_id)
+        if any_randomized:
+            trust = "ephemeral"
+        elif dnode.node_type != "client":
+            trust = "trusted"
+        else:
+            trust = "unknown"
         node = Node(
             hostname=dnode.hostname,
             node_type=dnode.node_type,
@@ -464,7 +536,7 @@ async def _upsert_node(
         )
         db.add(node)
         await db.flush()
-        ev_type = "rogue_device" if not any_randomized else "new_device"
+        ev_type = "rogue_device" if (trust == "unknown") else "new_device"
         ev = Event(
             event_type=ev_type,
             node_id=node.id,
@@ -490,14 +562,41 @@ async def _upsert_node(
         node.is_online = dnode.is_online
         node.status = dnode.status
         node.last_seen = now
+        # Upgrade placeholder host-x-x-x-x hostname if collector gives a real one
+        if node.hostname.startswith("host-") and not dnode.hostname.startswith("host-"):
+            node_by_hostname.pop(node.hostname.lower(), None)
+            node.hostname = dnode.hostname
+        if node.node_type == "client" and dnode.node_type != "client":
+            node.node_type = dnode.node_type
+            if node.trust_status == "unknown":
+                node.trust_status = "trusted"
         if dnode.vendor_oui and not node.vendor_oui:
             node.vendor_oui = dnode.vendor_oui
-        if dnode.os_guess and not node.os_guess:
+        if dnode.os_guess and (not node.os_guess or node.os_guess.startswith("Proxmox ")):
             node.os_guess = dnode.os_guess
 
     for diface in dnode.interfaces:
-        mac = normalize_mac(diface.mac_address)
-        is_rand = is_locally_administered_mac(mac)
+        raw_mac = diface.mac_address
+        if not raw_mac:
+            # No MAC from collector (e.g. Proxmox /network): reuse node's existing interface or synthesize from IP
+            existing_node_ifc = next(
+                (i for i in iface_by_mac.values() if i.node_id == node.id), None
+            )
+            if existing_node_ifc is not None:
+                mac = normalize_mac(existing_node_ifc.mac_address)
+            elif diface.ip_addresses:
+                octs = [int(p) for p in diface.ip_addresses[0].ip_address.split(".") if p.isdigit()]
+                mac = (
+                    f"00:00:{octs[0]:02X}:{octs[1]:02X}:{octs[2]:02X}:{octs[3]:02X}"
+                    if len(octs) == 4
+                    else f"00:00:00:00:00:{node.id:02X}"
+                )
+            else:
+                continue
+        else:
+            mac = normalize_mac(raw_mac)
+
+        is_rand = is_locally_administered_mac(mac) if raw_mac else False
         iface = iface_by_mac.get(mac)
         existing_ips: dict[str, IpAddress] = {}
         if iface is None:
@@ -533,7 +632,8 @@ async def _upsert_node(
                 iface.rssi = diface.rssi
             existing_ips = {str(ip.ip_address): ip for ip in iface.ip_addresses}
         for dip in diface.ip_addresses:
-            vlan_id = vlan_by_tag[dip.vlan_tag].id if dip.vlan_tag in vlan_by_tag else None
+            vlan_id = _match_vlan_for_ip(dip.ip_address, dip.vlan_tag, vlan_by_tag)
+            ip_to_node_id[dip.ip_address] = node.id
 
             # Drift check: static IP claimed by another MAC
             owner = static_ip_owner.get(dip.ip_address)
@@ -625,6 +725,7 @@ async def _upsert_link(
     now: datetime,
     iface_by_mac: dict[str, Interface],
     node_by_hostname: dict[str, Node],
+    node_by_id: dict[int, Node],
 ) -> bool:
     src_id = None
     dst_id = None
@@ -639,6 +740,18 @@ async def _upsert_link(
         dst_id = iface_by_mac[normalize_mac(dlink.target_mac)].node_id
 
     if not src_id or not dst_id or src_id == dst_id:
+        return False
+
+    # Skip generic router->guest link if guest already lives under a hypervisor
+    src_node = node_by_id.get(src_id)
+    dst_node = node_by_id.get(dst_id)
+    if (
+        src_node
+        and src_node.node_type == "router"
+        and dst_node
+        and dst_node.parent_node_id is not None
+        and dlink.link_type == "ethernet"
+    ):
         return False
 
     res = await db.execute(
@@ -676,7 +789,8 @@ async def reconcile_services(
 ) -> tuple[int, list[Event]]:
     ips_res = await db.execute(
         select(IpAddress).options(
-            selectinload(IpAddress.interface), selectinload(IpAddress.services)
+            selectinload(IpAddress.interface).selectinload(Interface.node),
+            selectinload(IpAddress.services),
         )
     )
     ip_objs = list(ips_res.scalars().all())
@@ -688,6 +802,29 @@ async def reconcile_services(
         ip_obj = by_ip.get(dsvc.ip_address)
         if not ip_obj:
             continue
+        owner_node = ip_obj.interface.node if ip_obj.interface else None
+        if owner_node is not None:
+            title_l = (dsvc.http_title or "").lower()
+            if dsvc.port == 8006 or "proxmox" in title_l:
+                if owner_node.node_type == "client":
+                    owner_node.node_type = "hypervisor"
+                owner_node.os_guess = owner_node.os_guess or "Proxmox VE"
+            elif "opnsense" in title_l or "pfsense" in title_l:
+                if owner_node.node_type == "client":
+                    owner_node.node_type = "router"
+                owner_node.os_guess = owner_node.os_guess or "OPNsense (FreeBSD)"
+            elif "truenas" in title_l or "synology" in title_l or dsvc.port == 445:
+                if owner_node.node_type == "client":
+                    owner_node.node_type = "server"
+            elif "home assistant" in title_l or dsvc.port == 8123:
+                if owner_node.node_type == "client":
+                    owner_node.node_type = "server"
+                owner_node.os_guess = owner_node.os_guess or "Home Assistant OS"
+            elif "esphome" in title_l:
+                if owner_node.node_type == "client":
+                    owner_node.node_type = "iot"
+            elif dsvc.port == 3389 and not owner_node.os_guess:
+                owner_node.os_guess = "Windows"
         existing = next(
             (s for s in ip_obj.services if s.port == dsvc.port and s.protocol == dsvc.protocol),
             None,

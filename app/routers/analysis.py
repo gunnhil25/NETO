@@ -294,6 +294,22 @@ async def list_triage_devices(db: AsyncSession = Depends(get_db)) -> list[Node]:
     return flagged
 
 
+@router.post("/triage/trust-all")
+async def trust_all_hardware_macs(db: AsyncSession = Depends(get_db)) -> dict[str, int]:
+    res = await db.execute(
+        select(Node)
+        .where(Node.trust_status == "unknown")
+        .options(selectinload(Node.interfaces))
+    )
+    updated = 0
+    for n in res.scalars().all():
+        if not any(ifc.is_randomized_mac for ifc in n.interfaces):
+            n.trust_status = "trusted"
+            updated += 1
+    await db.commit()
+    return {"trusted": updated}
+
+
 @router.get("/firewall/matrix")
 async def get_firewall_matrix(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     vlans_res = await db.execute(select(Vlan).order_by(Vlan.vlan_tag))
