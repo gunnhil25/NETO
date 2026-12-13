@@ -53,13 +53,13 @@ Best starting point—discovers active hosts on any IPv4 subnet without needing 
 ### 2. OPNsense (ARP, Dnsmasq/ISC/Kea DHCP & DNS)
 1. **Create a group & user (recommended):**
    - In OPNsense Web UI, go to **System → Access → Groups**, click **`+`**, name it `neto-ro`, and save.
-   - Click the **Edit** icon on `neto-ro` → **Assigned Privileges** and select:
+   - Click the **Edit** icon on `neto-ro` → **Assigned Privileges** and select **only** these (leave `Log File`, `Access Lists`, `Advanced`, `General` unchecked):
      - `Diagnostics: ARP Table` *(required)*
-     - **DHCP/DNS (pick what you run):**
-       - **Dnsmasq DHCP/DNS:** `Services: Dnsmasq DNS/DHCP: Settings` *(OPNsense bundles Dnsmasq's `/api/dnsmasq/leases/search` endpoint under this privilege)*
+     - **DHCP (pick what you run):**
+       - **Dnsmasq DHCP/DNS:** `Services: Dnsmasq DNS/DHCP: Settings` *(covers `/api/dnsmasq/leases/search` and static hosts)*
        - **ISC DHCPv4:** `Services: DHCPv4: Leases`
        - **Kea DHCP:** `Services: Kea DHCP`
-       - **Unbound DNS** *(if used)*: `Services: Unbound DNS`
+     - **Unbound DNS** *(if used)*: `Services: Unbound DNS: Edit Host and Domain Override`
    - Go to **System → Access → Users**, click **`+`**, create user `neto`, add it to `neto-ro`, and **Save**.
 2. **Generate the API key:**
    - Edit the `neto` user, scroll down to **API keys**, and click **`+`**.

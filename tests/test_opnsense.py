@@ -153,3 +153,65 @@ async def test_opnsense_collector_supports_dnsmasq_dhcp() -> None:
     neto = next(n for n in result.nodes if n.hostname == "neto-lxc")
     assert neto.interfaces[0].ip_addresses[0].allocation_type == "static"
     assert neto.interfaces[0].ip_addresses[0].dns_name == "neto-lxc.home.arpa"
+
+
+@pytest.mark.asyncio
+async def test_opnsense_collector_26_7_snake_case_endpoints() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        # Simulate OPNsense 25.7+/26.7 rejecting camelCase with 403 Forbidden
+        if request.url.path in (
+            "/api/diagnostics/interface/getArp",
+            "/api/unbound/settings/searchHostOverride",
+            "/api/dhcpv4/leases/searchLease",
+        ):
+            return httpx.Response(403, json={"message": "Forbidden"})
+        if request.url.path == "/api/diagnostics/interface/get_arp":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "mac": "ec:f4:bb:30:40:10",
+                        "ip": "10.32.0.10",
+                        "intf": "vtnet0",
+                        "hostname": "?",
+                    }
+                ],
+            )
+        if request.url.path == "/api/dnsmasq/leases/search":
+            return httpx.Response(
+                200,
+                json={
+                    "rows": [
+                        {
+                            "hwaddr": "ec:f4:bb:30:40:10",
+                            "address": "10.32.0.10",
+                            "hostname": "pve-01",
+                            "is_reserved": "1",
+                        }
+                    ]
+                },
+            )
+        if request.url.path == "/api/unbound/settings/search_host_override":
+            return httpx.Response(
+                200,
+                json={
+                    "rows": [
+                        {
+                            "hostname": "pve-01",
+                            "domain": "home.arpa",
+                            "server": "10.32.0.10",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport, base_url="https://opnsense.local") as client:
+        collector = OPNsenseCollector(Settings(opnsense_enabled=True), client=client)
+        result = await collector.collect()
+
+    assert not result.warnings
+    assert len(result.nodes) == 1
+    assert result.nodes[0].hostname == "pve-01"
+    assert result.nodes[0].interfaces[0].ip_addresses[0].dns_name == "pve-01.home.arpa"

@@ -70,21 +70,41 @@ class OPNsenseCollector(BaseCollector):
         owns_client = self._client is None
         client = self._client or self._build_client()
         try:
-            arp_entries = await self._fetch_json(client, "/api/diagnostics/interface/getArp")
+            arp_entries = await self._fetch_first_json(
+                client,
+                [
+                    "/api/diagnostics/interface/get_arp",
+                    "/api/diagnostics/interface/getArp",
+                ],
+            )
             if arp_entries is None:
                 result.warnings.append(
-                    "Failed to fetch /api/diagnostics/interface/getArp — check URL, API key/secret, and 'Diagnostics: ARP Table' privilege."
+                    "Failed to fetch /api/diagnostics/interface/get_arp — check URL, API key/secret, and 'Diagnostics: ARP Table' privilege."
                 )
                 return result
 
-            isc_data = await self._fetch_json(client, "/api/dhcpv4/leases/searchLease")
+            isc_data = await self._fetch_first_json(
+                client,
+                [
+                    "/api/dhcpv4/leases/search_lease",
+                    "/api/dhcpv4/leases/searchLease",
+                ],
+            )
             dnsmasq_leases = await self._fetch_json(client, "/api/dnsmasq/leases/search")
             kea_leases = await self._fetch_json(client, "/api/kea/leases4/search")
-            unbound_data = await self._fetch_json(
-                client, "/api/unbound/settings/searchHostOverride"
+            unbound_data = await self._fetch_first_json(
+                client,
+                [
+                    "/api/unbound/settings/search_host_override",
+                    "/api/unbound/settings/searchHostOverride",
+                ],
             )
-            dnsmasq_hosts = await self._fetch_json(
-                client, "/api/dnsmasq/settings/searchHost"
+            dnsmasq_hosts = await self._fetch_first_json(
+                client,
+                [
+                    "/api/dnsmasq/settings/search_host",
+                    "/api/dnsmasq/settings/searchHost",
+                ],
             )
 
             dhcp_by_mac: dict[str, dict[str, Any]] = {}
@@ -193,6 +213,15 @@ class OPNsenseCollector(BaseCollector):
                 await client.aclose()
 
         return result
+
+    async def _fetch_first_json(
+        self, client: httpx.AsyncClient, paths: list[str]
+    ) -> Any:
+        for path in paths:
+            data = await self._fetch_json(client, path)
+            if data is not None:
+                return data
+        return None
 
     async def _fetch_json(self, client: httpx.AsyncClient, path: str) -> Any:
         try:
