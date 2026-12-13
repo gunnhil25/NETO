@@ -52,7 +52,7 @@ class ProxmoxCollector(BaseCollector):
         owns_client = self._client is None
         client = self._client or self._build_client()
         try:
-            resp = await client.get("/api/2/json/cluster/resources")
+            resp = await client.get("/api2/json/cluster/resources")
             resp.raise_for_status()
             payload: dict[str, Any] = resp.json()
             items = payload.get("data", [])

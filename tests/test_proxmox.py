@@ -8,7 +8,7 @@ from app.config import Settings
 @pytest.mark.asyncio
 async def test_proxmox_collector_maps_hypervisor_and_guests() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/2/json/cluster/resources":
+        if request.url.path == "/api2/json/cluster/resources":
             return httpx.Response(
                 200,
                 json={
